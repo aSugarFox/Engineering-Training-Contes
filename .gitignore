@@ -1,0 +1,19 @@
+MDK-ARM/Objects/
+MDK-ARM/Listings/
+*.o
+*.d
+*.crf
+*.axf
+*.hex
+*.bin
+*.lnp
+*.map
+*.lst
+*.dep
+*.build_log.htm
+*.uvguix.*
+_backup_*/
+Thumbs.db
+.DS_Store
+*.log
+MDK-ARM/Engineering Training Contest/
