@@ -1,9 +1,9 @@
 /*
  * 模块简介：驱动层：按键与辅助输入
- * 职责：读取队伍、启动、停止按键以及四位拨码，经过时间消抖后提供稳定状态。
+ * 职责：读取 PC13 红队、PE4 蓝队、PF5 发车按键以及四位起点拨码。
  * 输入与输出：输入为 GPIO 电平；输出为位掩码，某一位为 1 表示对应按键按下或拨码开启。
  * 调用时机与链路：Application_Update 每轮调用 Other_Update；任务状态机读取稳定值并识别新按下的边沿。
- * 阅读要点：固定队伍/起点模式下，任务配置不会由拨码覆盖；按键只提供正常任务输入。
+ * 阅读要点：起点拨码只允许开启一个；队伍由任务层记忆，运行时锁定选择。
  * 文件角色：本源文件实现模块功能；逐行注释说明当前行为，未改变参数和控制流程。
  */
 
@@ -24,13 +24,12 @@ static const input_pin_t switch_pins[] = /* 保存/定义四个拨码开关的�
     {DIP_SWITCH_4_PORT, DIP_SWITCH_4_PIN} /* 静态通道表的一条配置：依次记录对应硬件句柄/端口、通道/引脚及需要的参数。 */
 }; /* 结束当前结构体、枚举或静态数组定义。 */
 
-static const input_pin_t button_pins[] = /* 保存/定义四个按键的端口和引脚表；初值由下面的初始化表提供。 */
-{ /* 开始此分支/循环/数据定义的代码块。 */
-    {BUTTON_TEAM_BLUE_PORT, BUTTON_TEAM_BLUE_PIN}, /* 静态通道表的一条配置：依次记录对应硬件句柄/端口、通道/引脚及需要的参数。 */
-    {BUTTON_TEAM_RED_PORT, BUTTON_TEAM_RED_PIN}, /* 静态通道表的一条配置：依次记录对应硬件句柄/端口、通道/引脚及需要的参数。 */
-    {BUTTON_START_PORT, BUTTON_START_PIN}, /* 静态通道表的一条配置：依次记录对应硬件句柄/端口、通道/引脚及需要的参数。 */
-    {BUTTON_STOP_PORT, BUTTON_STOP_PIN} /* 静态通道表的一条配置：依次记录对应硬件句柄/端口、通道/引脚及需要的参数。 */
-}; /* 结束当前结构体、枚举或静态数组定义。 */
+static const input_pin_t button_pins[] =
+{
+    {BUTTON_TEAM_RED_PORT, BUTTON_TEAM_RED_PIN},   // PC13：红队
+    {BUTTON_TEAM_BLUE_PORT, BUTTON_TEAM_BLUE_PIN}, // PE4：蓝队
+    {BUTTON_GO_PORT, BUTTON_GO_PIN}               // PF5：发车
+};
 
 static uint8_t candidate_switches; /* 保存/定义等待消抖确认的新拨码值。 */
 static uint8_t stable_switches; /* 保存/定义消抖后已经认可的拨码值。 */
@@ -62,10 +61,10 @@ static uint8_t read_switches(void) /* 读取拨码引脚当前的原始电平组
                        DIP_SWITCH_ON_STATE); /* 继续上一行的参数或运算：拨码有效电平；RESET 表示低电平有效。 */
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
 
-static uint8_t read_buttons(void) /* 读取四个按键的原始低电平有效状态；下面是函数实现。 */
-{ /* 开始读取四个按键的原始低电平有效状态的函数体。 */
+static uint8_t read_buttons(void) /* 读取三个按键的原始低电平有效状态；下面是函数实现。 */
+{ /* 开始读取三个按键的原始低电平有效状态的函数体。 */
     return read_inputs(button_pins, /* 调用并返回结果：依照有效电平把一组 GPIO 输入整理为位掩码。 */
-                       (uint8_t)(sizeof(button_pins) / sizeof(button_pins[0])), /* 继续上一行的参数或运算：四个按键的端口和引脚表。 */
+                       (uint8_t)(sizeof(button_pins) / sizeof(button_pins[0])), /* 继续上一行的参数或运算：三个按键的端口和引脚表。 */
                        GPIO_PIN_RESET); /* 按键采用低电平有效，读到 RESET 才把对应按键位设为 1。 */
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
 
@@ -112,7 +111,7 @@ void Other_Init(void) /* 配置输入上拉、清空消抖状态并关闭蜂鸣�
         gpio.Pin = switch_pins[i].pin; /* 选择同一端口中需要配置的引脚，按位或可组合多个引脚；本行设置为 switch_pins[i].pin。 */
         HAL_GPIO_Init(switch_pins[i].port, &gpio); /* 把引脚模式、上下拉、输出速度和复用配置写入硬件。 */
     } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
-    /* 按索引遍历指定范围，每轮执行一次后面的循环体；逐项处理数组/字节的循环下标；四个按键的端口和引脚表。 */
+    /* 按索引遍历指定范围，每轮执行一次后面的循环体；逐项处理数组/字节的循环下标；三个按键的端口和引脚表。 */
     for (i = 0U; i < sizeof(button_pins) / sizeof(button_pins[0]); ++i)
     { /* 开始此分支/循环/数据定义的代码块。 */
         gpio.Pin = button_pins[i].pin; /* 选择同一端口中需要配置的引脚，按位或可组合多个引脚；本行设置为 button_pins[i].pin。 */
@@ -123,7 +122,7 @@ void Other_Init(void) /* 配置输入上拉、清空消抖状态并关闭蜂鸣�
     candidate_switches = read_switches(); /* 更新等待消抖确认的新拨码值；数据来源：读取拨码引脚当前的原始电平组合。 */
     stable_switches = 0U; /* 清零消抖后已经认可的拨码值，建立下一轮处理的初始状态。 */
     switch_changed_tick = HAL_GetTick(); /* 更新原始拨码最近变化的时间；数据来源：读取上电以来的毫秒计数。 */
-    candidate_buttons = read_buttons(); /* 更新等待消抖确认的新按键值；数据来源：读取四个按键的原始低电平有效状态。 */
+    candidate_buttons = read_buttons(); /* 更新等待消抖确认的新按键值；数据来源：读取三个按键的原始低电平有效状态。 */
     stable_buttons = candidate_buttons; /* 以上电时读到的状态作为初始值，避免开机时长按被当作新按下。 */
     button_changed_tick = HAL_GetTick(); /* 更新原始按键最近变化的时间；数据来源：读取上电以来的毫秒计数。 */
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
@@ -157,8 +156,8 @@ uint8_t Other_Get_Switches(void) /* 读取消抖后的四位拨码位掩码；�
     return stable_switches; /* 向调用者返回消抖后已经认可的拨码值。 */
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
 
-uint8_t Other_Get_Buttons(void) /* 读取消抖后的四个按键位掩码；下面是函数实现。 */
-{ /* 开始读取消抖后的四个按键位掩码的函数体。 */
+uint8_t Other_Get_Buttons(void) /* 读取消抖后的三个按键位掩码；下面是函数实现。 */
+{ /* 开始读取消抖后的三个按键位掩码的函数体。 */
     return stable_buttons; /* 向调用者返回消抖后已经认可的按键值。 */
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
 

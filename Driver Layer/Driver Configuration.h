@@ -14,19 +14,16 @@
 
 /* 按键与拨码输入。 */
 #define BUTTON_DEBOUNCE_MS                 20U /* 按键新电平必须保持的确认时间，毫秒；编译时常量，不会在运行时自动变化。 */
-#define BUTTON_TEAM_BLUE_PORT              GPIOF /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
-#define BUTTON_TEAM_BLUE_PIN               GPIO_PIN_5 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
-#define BUTTON_TEAM_RED_PORT               GPIOF /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
-#define BUTTON_TEAM_RED_PIN                GPIO_PIN_3 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
-#define BUTTON_START_PORT                  GPIOC /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
-#define BUTTON_START_PIN                   GPIO_PIN_13 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
-#define BUTTON_STOP_PORT                   GPIOE /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
-#define BUTTON_STOP_PIN                    GPIO_PIN_4 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
-
-#define BUTTON_TEAM_BLUE_MASK              (1U << 0) /* 输入状态位掩码，用按位与判断对应按键/拨码是否有效；编译时常量，不会在运行时自动变化。 */
-#define BUTTON_TEAM_RED_MASK               (1U << 1) /* 输入状态位掩码，用按位与判断对应按键/拨码是否有效；编译时常量，不会在运行时自动变化。 */
-#define BUTTON_START_MASK                  (1U << 2) /* 输入状态位掩码，用按位与判断对应按键/拨码是否有效；编译时常量，不会在运行时自动变化。 */
-#define BUTTON_STOP_MASK                   (1U << 3) /* 输入状态位掩码，用按位与判断对应按键/拨码是否有效；编译时常量，不会在运行时自动变化。 */
+/* 队伍按键：按一下选定并记忆，松开后仍保留。 */
+#define BUTTON_TEAM_RED_PORT GPIOC
+#define BUTTON_TEAM_RED_PIN GPIO_PIN_13
+#define BUTTON_TEAM_BLUE_PORT GPIOE
+#define BUTTON_TEAM_BLUE_PIN GPIO_PIN_4
+#define BUTTON_GO_PORT GPIOF
+#define BUTTON_GO_PIN GPIO_PIN_5
+#define BUTTON_TEAM_RED_MASK (1U << 0)
+#define BUTTON_TEAM_BLUE_MASK (1U << 1)
+#define BUTTON_GO_MASK (1U << 2)
 
 #define DIP_SWITCH_ON_STATE                GPIO_PIN_RESET /* 拨码有效电平；RESET 表示低电平有效；编译时常量，不会在运行时自动变化。 */
 #define DIP_SWITCH_DEBOUNCE_MS             20U /* 拨码新电平必须保持的确认时间，毫秒；编译时常量，不会在运行时自动变化。 */
@@ -39,6 +36,11 @@
 #define DIP_SWITCH_4_PORT                  GPIOG /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
 #define DIP_SWITCH_4_PIN                   GPIO_PIN_1 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
 
+/* 四个出发位拨码只允许开启一个。 */
+#define SWITCH_START_1_MASK (1U << 0) // PF11：1号位
+#define SWITCH_START_2_MASK (1U << 1) // PF13：2号位
+#define SWITCH_START_3_MASK (1U << 2) // PF15：3号位
+#define SWITCH_START_4_MASK (1U << 3) // PG1：4号位
 /* 电机和编码器接线方向。 */
 #define MOTOR_LEFT_POLARITY                (+1) /* 左电机方向修正；逻辑前进乘此符号后设置方向引脚；编译时常量，不会在运行时自动变化。 */
 #define MOTOR_RIGHT_POLARITY               (+1) /* 右电机方向修正，用于适配安装/接线方向；编译时常量，不会在运行时自动变化。 */

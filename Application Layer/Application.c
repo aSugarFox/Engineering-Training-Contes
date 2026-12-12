@@ -34,7 +34,7 @@ void Application_Init(void) /* 鍒濆鍖栧畬鏁存瘮璧涙祦绋嬮渶瑕�
     Motion_Control_Init(); /* 鍒濆鍖栦袱杞?PID 鍜岃繍鍔ㄧ姸鎬侊紝骞剁‘淇濈數鏈哄垵濮嬭緭鍑轰负闆躲€?*/
     Encoder_Init(); /* 鍚姩涓よ疆缂栫爜鍣ㄨ鏁帮紝缁欏悗缁€熷害闂幆鍑嗗瀹為檯鍙嶉銆?*/
     Gyroscope_Init(); /* 鍚姩 UART4 DMA锛屽紑濮嬫帴鏀跺Э鎬佸師濮嬫暟鎹€?*/
-    Other_Init(); /* 初始化其他 GPIO 输入并关闭蜂鸣器；任务控制使用串口命令。 */
+    Other_Init(); /* 初始化队伍/发车按键、起点拨码并关闭蜂鸣器。 */
     PWM_Servo_Init(); /* 鍚姩涓夎矾鑸垫満锛岃緭鍑烘姮鍗?澶圭埅/鎽勫儚澶村悇鑷殑鍒濆鑴夊銆?*/
     Debug_Init(); /* 鍚姩鏃犵嚎璋冭瘯涓插彛瀛楄妭鎺ユ敹锛屽噯澶囧懡浠ょ紦鍐插拰鏃ュ織闃熷垪銆?*/
     Safety_Protection_Init(); /* 娓呯┖瀹夊叏妯″潡鐨勫Э鎬佸熀鍑嗐€佸牭杞鏃跺拰鏁呴殰鐘舵€併€?*/
@@ -57,6 +57,7 @@ void Application_Update(void)
 ///* 摄像头升降：TIM2_CH3，PB10 */
 // PWM_Servo_Set_Pulse(SERVO_CAMERA_LIFT, 1790);//1790，1970
 	
+    Other_Update();              /* 更新按键和拨码的 20 ms 消抖状态。 */
     Gyroscope_Process();         /* 更新姿态和陀螺仪在线状态。 */
     Task_State_Machine_Update(); /* 推进出发、抓取、运送和返回搜索流程。 */
     Debug_Process();             /* 接收 @START、@STOP、@STATUS 等命令。 */

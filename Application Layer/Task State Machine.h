@@ -172,7 +172,7 @@ void Task_State_Machine_Init(void); /* 清空任务上下文，初始化视觉�
 
 void Task_State_Machine_Update(void); /* 服务视觉和位姿、检查任务保护，再推进当前状态的一步；这里只声明接口，调用时才执行。 */
 
-uint8_t Task_Start_Mission(void); /* 串口收到 @START 后检查启动条件并进入出发状态；这里只声明接口，调用时才执行。 */
+uint8_t Task_Start_Mission(void); /* 串口 @START 和 PF5 按键共用：检查启动条件后进入出发状态。 */
 
 void Task_Stop(void); /* 切换到停止状态并请求视觉停止；这里只声明接口，调用时才执行。 */
 

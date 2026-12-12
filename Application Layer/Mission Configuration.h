@@ -2,7 +2,7 @@
  * 模块简介：应用层参数：任务动作与规则
  * 职责：集中定义队伍起点、物块规则、地图点、阶段速度、舵机动作及超时阈值。
  * 输入与输出：图像阈值是像素，地图/推进距离是毫米，动作时间是毫秒；宏名存在不代表当前路径一定使用。
- * 调用时机与链路：任务状态机和 Debug 在编译时读取；当前为蓝队 4 号起点的完整比赛流程，启动需通过握手等条件。
+ * 调用时机与链路：任务状态机和 Debug 在编译时读取；按键选队伍、拨码选起点，串口或 PF5 发车需通过握手等条件。
  * 阅读要点：零点距入口与推进距离共用 SAFE_FRONT_STANDOFF_MM，修改地图点和动作距离前先确认单位。
  * 文件角色：本头文件声明接口、数据类型或编译参数；包含它不会自动执行任何动作。
  */
@@ -10,9 +10,13 @@
 #ifndef __MISSION_CONFIGURATION_H /* 头文件/宏保护：仅在此标记尚未定义时编译下面的内容。 */
 #define __MISSION_CONFIGURATION_H /* 定义头文件保护标记，防止同一个编译单元重复展开此头文件；编译时常量，不会在运行时自动变化。 */
 
-/* 串口控制；任务固定使用蓝队 4 号起点。 */
-#define MISSION_DEFAULT_TEAM_RED           0U /* 固定队伍：1 红队，0 蓝队；编译时常量，不会在运行时自动变化。 */
-#define MISSION_DEFAULT_START_POSITION     4U /* 固定起点编号，1～4；编译时常量，不会在运行时自动变化。 */
+/* 导航统一使用蓝方模板坐标：蓝方 1～4 直接使用 START_1～4，红方按下表映射。
+ * 红方 POS、推点和入口航向都属于模板坐标，不是全场绝对坐标。
+ * 阵营和所选编号保留实际值，例如红 1 复用蓝 4 路线，视觉仍发送 TEAM,RED。 */
+#define RED_START_1_MAP_POSITION            4U
+#define RED_START_2_MAP_POSITION            3U
+#define RED_START_3_MAP_POSITION            2U
+#define RED_START_4_MAP_POSITION            1U
 #define GRAB_ONLY_TEST_MODE                0U /* 1：跳过出发和运输，抓到首个绿色物块后闭爪停车；正式比赛改为 0。 */
 
 #define VISION_LINK_ENABLE                 1U /* 应用是否启用视觉接收初始化及回调分发；编译时常量，不会在运行时自动变化。 */
@@ -55,15 +59,16 @@
 #define SAFE_BLUE_ENTRY_Y_MM               520.0f /* 蓝方安全区入口参考 Y，毫米；编译时常量，不会在运行时自动变化。 */
 #define SAFE_RED_ENTRY_Y_MM                2480.0f /* 红方安全区入口参考 Y，毫米；编译时常量，不会在运行时自动变化。 */
 #define SAFE_FRONT_STANDOFF_MM             700.0f /* 运送零点距入口的前方距离，毫米；也参与计算推进/退出距离；编译时常量，不会在运行时自动变化。 */
-/* 推点：抓到物块后先到安全区正前方，再对正入口直线推进。 */
+/* 推点使用导航模板坐标：先到安全区正前方，再对正入口直线推进。
+ * 红蓝方参数各自独立填写，当前数值相同，可分别调整；视觉按实际阵营找安全区。 */
 #define PUSH_POINT_BLUE_MATERIAL_X_MM      1620.0f /* 蓝队普通/核心物块的推点 X 坐标，单位毫米。 */
-#define PUSH_POINT_BLUE_INJURED_X_MM       1280.0f /* 蓝队伤员物块的推点 X 坐标，单位毫米。 */
+#define PUSH_POINT_BLUE_INJURED_X_MM       1350.0f /* 蓝队伤员物块的推点 X 坐标，单位毫米。 */
 #define PUSH_POINT_BLUE_Y_MM               700.0f /* 蓝队推点 Y 坐标，单位毫米。 */
 #define PUSH_POINT_BLUE_YAW_DEG            (-90.0f) /* 蓝队到达推点后车头应保持的航向，单位度。 */
-#define PUSH_POINT_RED_MATERIAL_X_MM       1350.0f /* 红队普通/核心物块的推点 X 坐标，单位毫米。 */
-#define PUSH_POINT_RED_INJURED_X_MM        1650.0f /* 红队伤员物块的推点 X 坐标，单位毫米。 */
-#define PUSH_POINT_RED_Y_MM                1780.0f /* 红队推点 Y 坐标，单位毫米。 */
-#define PUSH_POINT_RED_YAW_DEG             90.0f /* 红队到达推点后车头应保持的航向，单位度。 */
+#define PUSH_POINT_RED_MATERIAL_X_MM       1620.0f /* 红队普通/核心物块的推点 X，模板坐标，毫米；可独立调整。 */
+#define PUSH_POINT_RED_INJURED_X_MM        1500.0f /* 红队伤员物块的推点 X，模板坐标，毫米；可独立调整。 */
+#define PUSH_POINT_RED_Y_MM                700.0f /* 红队推点 Y，模板坐标，毫米；可独立调整。 */
+#define PUSH_POINT_RED_YAW_DEG             (-90.0f) /* 红队到达推点后的入口航向，模板角度，度；可独立调整。 */
 #define PUSH_POINT_STOP_MARGIN_MM          80.0f /* 距推点进入此半径即到位，毫米；避免高速逼近后反复修正。 */
 
 #define START_EXIT_PWM_PERCENT                 60 /* 出发基础 PWM 占空比，单位 %；不使用轮速 PID。 */
@@ -72,8 +77,11 @@
 #define NAV_PUSH_SPEED_COUNTS              900.0f /* 向安全区推进的速度，单位编码器计数/10 ms。 */
 #define NAV_ESCAPE_SPEED_COUNTS            900.0f /* 放下物块后退出安全区的速度，单位编码器计数/10 ms。 */
 
-#define SAFE_PUSH_MATERIAL_BEFORE_RELEASE_MM 300.0f /* 绿色普通/黑色核心物资：视觉对准后闭爪推进的距离，毫米。 */
-#define SAFE_PUSH_INJURED_BEFORE_RELEASE_MM  330.0f /* 橙色伤员：视觉对准后闭爪推进的距离，毫米；330 为待实车标定的试调值。 */
+/* 安全区闭爪推进距离：按阵营和货物分别设置，均为视觉对准后到松爪的行程。 */
+#define SAFE_PUSH_BLUE_MATERIAL_BEFORE_RELEASE_MM 300.0f /* 蓝队绿色普通/黑色核心物资：松爪前推进距离，毫米。 */
+#define SAFE_PUSH_BLUE_INJURED_BEFORE_RELEASE_MM  350.0f /* 蓝队橙色伤员：松爪前推进距离，毫米。 */
+#define SAFE_PUSH_RED_MATERIAL_BEFORE_RELEASE_MM  350.0f /* 红队绿色普通/黑色核心物资：松爪前推进距离，毫米。 */
+#define SAFE_PUSH_RED_INJURED_BEFORE_RELEASE_MM   380.0f /* 红队橙色伤员：松爪前推进距离，毫米。 */
 #define SAFE_PUSH_AFTER_RELEASE_MM          0.0f /* 松爪后不再继续前推，避免车身深入并卡在安全区。 */
 /* 退出距离跟随本轮选定的推进距离，不再共用固定的 300 毫米。 */
 

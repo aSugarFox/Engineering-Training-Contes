@@ -22,6 +22,7 @@
 #include "Debug.h" /* 引入应用层：调试命令与运行日志的声明和类型；包含头文件本身不会执行函数。 */
 #include <string.h> /* 引入字符串比较和内存复制/清零接口；包含头文件本身不会执行函数。 */
 #include <math.h> /* 计算到点距离和出发方向的行程投影。 */
+#include "Other.h" /* 读取已消抖的队伍/发车按键和起点拨码。 */
 
 typedef enum /* 定义枚举类型，用有意义的名字表示模式/状态，避免直接使用裸数字。 */
 { /* 开始此分支/循环/数据定义的代码块。 */
@@ -60,6 +61,7 @@ static uint32_t state_started_tick; /* 保存/定义当前状态开始时的毫�
 static uint32_t last_team_tx_tick; /* 保存/定义最近一次队伍/重置指令发送时间。 */
 static uint32_t turn_stable_tick; /* 保存/定义进入转角容差范围后的稳定计时起点。 */
 static uint8_t team_selected; /* 保存/定义队伍是否已经选定。 */
+static uint8_t previous_buttons; /* 用于识别新按下的边沿，长按不会重复发车。 */
 static uint8_t team_sent, vision_reset_pending; /* 保存/定义本轮是否已经成功发送队伍指令；是否需要先发送视觉重置指令。 */
 static uint8_t command_sent; /* 保存/定义本状态的命令/分段动作标记，进入状态时清零。 */
 static uint8_t return_to_search_point; /* 尚未完成的找寻点导航；到点或确认抓取成功才清零。 */
@@ -68,7 +70,7 @@ static uint8_t stop_after_search_point; /* 完成一轮后，抵达地图中心�
 static uint8_t search_after_safe_turn; /* 投放退出后先转离安全区，转向完成才重新开启物块识别。 */
 static uint8_t delivery_success; /* 保存/定义是否按当前距离/检测条件判定本次运送成功。 */
 static uint8_t ramp_seen; /* 保存/定义本段推进是否观察到足够的俯仰变化。 */
-static float safe_push_before_release_mm; /* 本轮按货物类别锁存的推进距离；正常退出和异常后退都沿用。 */
+static float safe_push_before_release_mm; /* 本轮按阵营和货物类别锁存的推进距离；正常退出和异常后退都沿用。 */
 static float pitch_baseline_deg; /* 保存/定义启动时俯仰基准，单位度。 */
 static float search_last_yaw_deg; /* 保存/定义上一轮搜索累计角度时使用的地图航向。 */
 static float search_accumulated_deg; /* 保存/定义本次搜索累计转动角度的绝对值之和。 */
@@ -295,7 +297,16 @@ static void initialize_pose(void) /* 初始化地图位姿并记录俯仰、横�
 { /* 开始初始化地图位姿并记录俯仰、横滚基准的函数体。 */
     const gyroscope_data_t *gyro = Gyroscope_Get_Data(); /* 保存/定义陀螺仪最新姿态结构体的只读指针；初值来自 Gyroscope_Get_Data()。 */
 
-    Navigation_Initialize_Pose(&pose, task.start_position); /* 载入起点并记录当前陀螺仪与编码器基准。 */
+    static const uint8_t red_start_map[4] = {
+        RED_START_1_MAP_POSITION, RED_START_2_MAP_POSITION,
+        RED_START_3_MAP_POSITION, RED_START_4_MAP_POSITION
+    };
+    uint8_t map_position = task.start_position;
+
+    /* 红方按对称编号装载导航模板；后续按阵营读取独立推点参数。 */
+    if (task.team == TASK_TEAM_RED)
+        map_position = red_start_map[task.start_position - 1U];
+    Navigation_Initialize_Pose(&pose, map_position); /* POS 为导航模板坐标。 */
     mission_start_x_mm = pose.x_mm;
     mission_start_y_mm = pose.y_mm;
     pitch_baseline_deg = gyro->pitch; /* 更新启动时俯仰基准，单位度；右侧计算为 俯仰角或待转换的俯仰原始值。 */
@@ -344,6 +355,7 @@ static void change_state(task_state_t next_state, const char *reason)
     if (next_state == TASK_CHECK_TARGET)
     {
         block_search_active = 0U; /* CHECK_GRAB 会结束物块搜索。 */
+        zone_command_active = 0U; /* 新一轮抓取检查结束上一轮找区模式。 */
         grab_check_attempts = 0U;
         grab_result_pending = 0U;
         separate_restart_global = 0U;
@@ -366,6 +378,7 @@ static void change_state(task_state_t next_state, const char *reason)
             begin_segment(); /* 记录实际朝向；退出沿此方向直退。 */
             break;
         case TASK_CAMERA_SEARCH:
+            zone_command_active = 0U; /* 重新搜索物块，上一轮找区已结束。 */
             target_identity_locked = 0U;
             last_target_probe_tick = state_started_tick;
             block_search_active = 0U;
@@ -379,15 +392,16 @@ static void change_state(task_state_t next_state, const char *reason)
             memset(target_candidates, 0, sizeof(target_candidates));
             break;
         case TASK_ALIGN_PUSH_POINT:
-            zone_command_active = 0U;
+            /* 回正只重开扫转，不重发已经启动的 FIND_ZONE。 */
             zone_loss_cycles = 0U;
             PWM_Servo_Set_Pulse(SERVO_CAMERA_LIFT, CAMERA_SEARCH_US);
             break;
         case TASK_FIND_ZONE:
             block_search_active = 0U;
             PWM_Servo_Set_Pulse(SERVO_CAMERA_LIFT, CAMERA_SEARCH_US);
-            if (zone_command_active == 0U)
+            if (previous_state == TASK_ALIGN_PUSH_POINT || zone_command_active == 0U)
             {
+                /* 每次回正后重新等待、左右扫转；与指令是否已发相互独立。 */
                 zone_search_center_deg = pose.yaw_deg;
                 zone_search_range_deg = VISION_ZONE_SEARCH_FIRST_DEG;
                 zone_scan_direction = 1;
@@ -398,6 +412,7 @@ static void change_state(task_state_t next_state, const char *reason)
             zone_target.valid = zone_target.stable_frames = 0U;
             break;
         case TASK_CAMERA_RETRY_LOW:
+            zone_command_active = 0U; /* 低位重抓切回物块搜索。 */
             target_identity_locked = 0U;
             PWM_Servo_Set_Pulse(SERVO_CAMERA_LIFT, CAMERA_VERIFY_US);
             PWM_Servo_Set_Pulse(SERVO_GRIPPER_LIFT, GRIPPER_LIFT_WORK_US);
@@ -446,7 +461,7 @@ static void change_state(task_state_t next_state, const char *reason)
             break;
         case TASK_STOPPED:
         case TASK_ERROR:
-            block_search_active = 0U;
+            block_search_active = zone_command_active = 0U;
             break;
         default:
             break;
@@ -913,7 +928,7 @@ static uint8_t zone_target_is_fresh(void)
     return (uint8_t)(zone_target.valid != 0U &&
                      HAL_GetTick() - zone_target.tick <= VISION_TARGET_TIMEOUT_MS);
 }
-/* 在推点方向左右各扫30度；返回1表示完整扫完一轮。 */
+/* 围绕入口按配置角度左右扫转；返回1表示完整扫完一轮。 */
 static uint8_t update_zone_search(void)
 {
     float offset = Navigation_Angle_Error(pose.yaw_deg, zone_search_center_deg);
@@ -1043,15 +1058,10 @@ static void service_vision(void) /* 取完待处理视觉消息，转发日志�
                 vision_reset_pending = 1U;
                 last_team_tx_tick = HAL_GetTick() - VISION_TEAM_RETRY_MS;
             }
-            else if ((task.state == TASK_FIND_ZONE || task.state == TASK_ALIGN_ZONE) &&
-                     strcmp(message.text, "valid_grab_required") == 0)
-            {
-                /* 抓取前已复核成功；找区被拒绝时先回入口航向，再推进。 */
-                start_push_point_retry(message.text);
-            }
             else if (task.state != TASK_STOPPED && task.state != TASK_ERROR &&
                      state_is_recovering(task.state) == 0U && task.state != TASK_WAIT_SENSOR)
             {
+                /* 包括 valid_grab_required：指令被拒绝不能视为找区成功，沿用脱困流程。 */
                 if (task.state == TASK_FIND_ZONE || task.state == TASK_ALIGN_ZONE)
                     zone_command_active = 0U;
                 start_recovery(task.state, "VISION_ERROR");
@@ -1072,7 +1082,7 @@ static void update_team_handshake(void) /* 按需要先重置视觉，再周期�
     { /* 开始此分支/循环/数据定义的代码块。 */
         if (Vision_Receiver_Send_Reset() == HAL_OK) /* 判断：Vision_Receiver_Send_Reset()  等于  HAL 成功状态；条件成立才执行对应语句或下一代码块。 */
         { /* 开始此分支/循环/数据定义的代码块。 */
-            block_search_active = 0U;
+            block_search_active = zone_command_active = 0U;
             vision_reset_pending = 0U; /* 清零是否需要先发送视觉重置指令，建立下一轮处理的初始状态。 */
             last_team_tx_tick = HAL_GetTick(); /* 更新最近一次队伍/重置指令发送时间；数据来源：读取上电以来的毫秒计数。 */
         } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
@@ -1082,7 +1092,7 @@ static void update_team_handshake(void) /* 按需要先重置视觉，再周期�
      * 判断：是否收到与当前队伍匹配的 READY 确认  不等于  0U；成立时：结束本次函数调用，返回上一层；
      * 不会停止其他模块的主循环更新。
      */
-    if (task.vision_ready != 0U) return;
+    if (team_selected == 0U || task.vision_ready != 0U) return;
 
     /*
      * 判断：当前毫秒数() - 最近一次队伍/重置指令发送时间  大于或等于  视觉未确认队伍时的重发间隔  并且；
@@ -1091,7 +1101,7 @@ static void update_team_handshake(void) /* 按需要先重置视觉，再周期�
     if (HAL_GetTick() - last_team_tx_tick >= VISION_TEAM_RETRY_MS &&
         Vision_Receiver_Send_Team((uint8_t)(task.team == TASK_TEAM_RED)) == HAL_OK) /* 向视觉板发送红队或蓝队设置。 */
     { /* 开始此分支/循环/数据定义的代码块。 */
-        block_search_active = 0U;
+        block_search_active = zone_command_active = 0U;
         team_sent = 1U; /* 将本轮是否已经成功发送队伍指令设为 1，表示已成立/已准备。 */
         last_team_tx_tick = HAL_GetTick(); /* 更新最近一次队伍/重置指令发送时间；数据来源：读取上电以来的毫秒计数。 */
     } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
@@ -1295,7 +1305,7 @@ static float push_point_drive_speed(void)
     return NAV_DRIVE_SPEED_COUNTS;
 }
 
-/* 按货物选择推点，不重置货物和比赛进度。 */
+/* 按阵营和货物读取各自的推点参数；坐标遵循起点所用的导航模板。 */
 static void select_push_point(void)
 {
     if (task.team == TASK_TEAM_RED)
@@ -1328,7 +1338,7 @@ static uint8_t push_start_needs_retry(void)
 /* 未对准、丢失或找不到安全区时，回正入口后重新找区。 */
 static void start_push_point_retry(const char *reason)
 {
-    zone_command_active = 0U;
+    /* 保留本轮找区指令，视觉持续回传；回正后只重置扫转进度。 */
     zone_target.valid = 0U;
     zone_target.stable_frames = 0U;
     nav_target_yaw_deg = task.team == TASK_TEAM_RED ?
@@ -1342,9 +1352,19 @@ static void start_safe_push(float push_yaw_deg)
                             Navigation_Angle_Error(push_yaw_deg, zone_search_center_deg),
                             "ALIGNED");
     nav_target_yaw_deg = push_yaw_deg; /* 保留视觉对准时的实际航向，沿此方向推进。 */
-    safe_push_before_release_mm = cargo_zone == CARGO_ZONE_INJURED ?
-                                  SAFE_PUSH_INJURED_BEFORE_RELEASE_MM :
-                                  SAFE_PUSH_MATERIAL_BEFORE_RELEASE_MM;
+    /* 进入推送时锁存本队伍、本类货物的距离，退出时沿用同一行程。 */
+    if (task.team == TASK_TEAM_RED)
+    {
+        safe_push_before_release_mm = cargo_zone == CARGO_ZONE_INJURED ?
+                                      SAFE_PUSH_RED_INJURED_BEFORE_RELEASE_MM :
+                                      SAFE_PUSH_RED_MATERIAL_BEFORE_RELEASE_MM;
+    }
+    else
+    {
+        safe_push_before_release_mm = cargo_zone == CARGO_ZONE_INJURED ?
+                                      SAFE_PUSH_BLUE_INJURED_BEFORE_RELEASE_MM :
+                                      SAFE_PUSH_BLUE_MATERIAL_BEFORE_RELEASE_MM;
+    }
     delivery_success = 0U;
     ramp_seen = 0U;
     set_state(TASK_PUSH_BEFORE_RELEASE);
@@ -1702,9 +1722,10 @@ void Task_State_Machine_Init(void) /* 清空任务上下文，初始化视觉控
     memset(target_candidates, 0, sizeof(target_candidates)); /* 清空安全区视觉观测。 */
 
 
-    task.team = MISSION_DEFAULT_TEAM_RED ? TASK_TEAM_RED : TASK_TEAM_BLUE; /* 更新红蓝队伍枚举；?: 按条件选择冒号前或后的值，真取前者、假取后者。 */
-    task.start_position = MISSION_DEFAULT_START_POSITION; /* 更新地图起点编号，范围 1～4；右侧计算为 固定起点编号。 */
-    team_selected = 1U; /* 固定蓝队配置已选定。 */
+    task.team = TASK_TEAM_BLUE; /* 仅是初始枚举值，必须按队伍键确认后才能握手、发车。 */
+    task.start_position = 0U; /* 等待拨码选择 1～4 号位。 */
+    team_selected = 0U;
+    previous_buttons = Other_Get_Buttons();
     cargo_zone = CARGO_ZONE_NONE; /* 更新当前确认货物应送往的区域类型；右侧计算为 “当前没有确认的合规货物”。 */
     /*
      * 更新本轮是否已经成功发送队伍指令；右侧计算为 是否需要先发送视觉重置指令 = 是否有待处理的抓取结果 =
@@ -1743,7 +1764,7 @@ void Task_State_Machine_Init(void) /* 清空任务上下文，初始化视觉控
     zone_loss_cycles = 0U;
     separate_recovery_attempts = 0U;
     delivery_success = ramp_seen = 0U;
-    safe_push_before_release_mm = SAFE_PUSH_MATERIAL_BEFORE_RELEASE_MM;
+    safe_push_before_release_mm = SAFE_PUSH_BLUE_MATERIAL_BEFORE_RELEASE_MM; /* 初始默认值；推进前按实际阵营和货物重新锁存。 */
 
     Vision_Control_Init(); /* 初始化视觉横向和纵向控制器以及到位计数。 */
 
@@ -1781,6 +1802,49 @@ uint8_t Task_Rearm(void) /* 串口收到 @ARM 后，在停止/故障状态重新
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
 
 
+/* 等待发车时：单拨码选起点，队伍按键选定后记忆，PF5新按下发车。 */
+static uint8_t update_hardware_selection(void)
+{
+    uint8_t buttons = Other_Get_Buttons();
+    uint8_t switches = Other_Get_Switches();
+    uint8_t pressed = (uint8_t)(buttons & (uint8_t)~previous_buttons);
+    uint8_t team_red;
+    task_team_t next_team;
+
+    previous_buttons = buttons;
+    if (task.state != TASK_WAIT_START) return 0U;
+    switch (switches)
+    {
+        case SWITCH_START_1_MASK: task.start_position = 1U; break;
+        case SWITCH_START_2_MASK: task.start_position = 2U; break;
+        case SWITCH_START_3_MASK: task.start_position = 3U; break;
+        case SWITCH_START_4_MASK: task.start_position = 4U; break;
+        default: task.start_position = 0U; break; /* 全关或多开禁止发车。 */
+    }
+    if ((pressed & (BUTTON_TEAM_RED_MASK | BUTTON_TEAM_BLUE_MASK)) != 0U)
+    {
+        if (Other_Get_Team(&team_red))
+        {
+            next_team = team_red ? TASK_TEAM_RED : TASK_TEAM_BLUE;
+            if (!team_selected || task.team != next_team)
+            {
+                task.team = next_team;
+                team_selected = 1U;
+                team_sent = 0U;
+                task.vision_ready = 0U;
+                last_team_tx_tick = HAL_GetTick() - VISION_TEAM_RETRY_MS;
+            }
+        }
+        else
+        {
+            team_selected = 0U;
+            team_sent = 0U;
+            task.vision_ready = 0U;
+        }
+    }
+    return (uint8_t)((pressed & BUTTON_GO_MASK) != 0U);
+}
+
 void Task_State_Machine_Update(void)
 {
     /* 主循环反复调用：每圈处理输入，再执行 switch 中当前状态的一个分支。
@@ -1789,10 +1853,12 @@ void Task_State_Machine_Update(void)
 
     const gyroscope_data_t *gyro = Gyroscope_Get_Data();
     int8_t approach_result;
+    uint8_t start_requested = update_hardware_selection();
 
     service_vision();        /* 读取视觉消息，更新物块、安全区和抓取复核结果。 */
     update_team_handshake(); /* 处理与视觉板的阵营握手。 */
     update_pose();           /* 用编码器和陀螺仪更新地图 X、Y、朝向。 */
+    if (start_requested) (void)Task_Start_Mission(); /* PF5 与串口 @START 共用启动条件。 */
 
     /* 先处理故障：姿态或陀螺仪异常先停车等待；堵转进入自动脱困。 */
     if (task.state != TASK_WAIT_START &&
@@ -1838,7 +1904,7 @@ void Task_State_Machine_Update(void)
     switch (task.state)
     {
 
-        case TASK_WAIT_START: /* 等待串口启动命令，不执行比赛动作。 */
+        case TASK_WAIT_START: /* 选好队伍和起点后，等待串口 @START 或 PF5 发车。 */
             break;
 
         /* 首次开局：离开出发区 → 到中心 → 张爪打散 → 后退，再开始找物块。 */
@@ -2408,6 +2474,8 @@ void Task_State_Machine_Update(void)
                 task.first_green_delivered = 1U;
                 delivery_success = 0U;
             }
+            zone_command_active = 0U; /* 本轮放置结束，下轮抓取后允许重新发 FIND_ZONE。 */
+            zone_target.valid = zone_target.stable_frames = 0U;
             task.cargo_count = 0U;
             task.selected_target = TASK_TARGET_NONE;
             target_switch_used = 0U;
