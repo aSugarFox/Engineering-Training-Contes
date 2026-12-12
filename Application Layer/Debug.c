@@ -33,6 +33,7 @@
 #define DEBUG_VISION_QUEUE_SIZE 8U /* 视觉调试转发队列槽位数；编译时常量，不会在运行时自动变化。 */
 #define DEBUG_MISSION_QUEUE_SIZE 8U /* 任务调试日志队列槽位数；编译时常量，不会在运行时自动变化。 */
 #define DEBUG_MISSION_LINE_SIZE 320U /* 单条任务调试日志缓冲区字节数；编译时常量，不会在运行时自动变化。 */
+#define DEBUG_STRINGIFY(...) #__VA_ARGS__
 
 static uint8_t rx_it_byte; /* 保存/定义USART2 单字节中断接收的暂存字节。 */
 static char tx_buffer[DEBUG_TX_SIZE]; /* 保存/定义DMA 发送使用的持久缓冲区，发送完成前不能复用。 */
@@ -459,6 +460,18 @@ void Debug_Queue_Mission_Target(const char *event, uint8_t from_type, uint8_t to
     char line[DEBUG_MISSION_LINE_SIZE];
     snprintf(line, sizeof(line), "M,TARGET,%s,from=%s,to=%s", event,
              mission_target_name(from_type), mission_target_name(to_type));
+    queue_mission_line(line);
+}
+
+/* 只记录对准成功和限角事件，沿用任务日志队列发送。 */
+void Debug_Queue_Mission_Zone(int32_t x_px, float yaw_deg,
+                              float correction_deg, const char *action)
+{
+    char line[DEBUG_MISSION_LINE_SIZE];
+
+    snprintf(line, sizeof(line),
+             "M,ZONE,x=%ld,yaw=%.1f,offset=%.1f,action=%s",
+             (long)x_px, (double)yaw_deg, (double)correction_deg, action);
     queue_mission_line(line);
 }
 
@@ -910,6 +923,29 @@ void Debug_Send_Encoder_Speed(void)
                       "ENC_SPEED,L=%d,R=%d,RPM_L=%.2f,RPM_R=%.2f\r\n",
                       (int)left_speed, (int)right_speed, left_rpm, right_rpm);
     if (send_tx_buffer(length)) encoder_speed_tick = now;
+}
+
+void Debug_Send_Motor_State(void)
+{
+    static uint32_t motor_state_tick;
+    uint32_t now;
+    motion_state_t motion;
+    int length;
+
+    if (monitor_enabled == 0U) return;
+    now = HAL_GetTick();
+    if (now - motor_state_tick < DEBUG_MONITOR_PERIOD_MS) return;
+    if (huart2.gState != HAL_UART_STATE_READY) return;
+
+    Motion_Control_Get_State(&motion);
+    length = snprintf(tx_buffer, sizeof(tx_buffer),
+                      DEBUG_STRINGIFY(MOTOR,set=%.1f/%.1f,spd=%d/%d,pwm=%d/%d,boost=%u/%u%c%c),
+                      (double)motion.left_target, (double)motion.right_target,
+                      (int)motion.left_speed, (int)motion.right_speed,
+                      (int)motion.left_pwm, (int)motion.right_pwm,
+                      (unsigned int)motion.left_boost,
+                      (unsigned int)motion.right_boost, (int)'\r', (int)'\n');
+    if (send_tx_buffer(length)) motor_state_tick = now;
 }
 
 void Debug_Send_Position(void)

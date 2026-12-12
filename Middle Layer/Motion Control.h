@@ -33,6 +33,7 @@ typedef struct /* 定义结构体类型，把相关状态字段组织在一起�
     float left_target, right_target;   /* 编码器计数 / 10 ms，正值为车头前进。 */ /* 保存/定义左轮目标轮速，计数/10 ms；右轮目标轮速，计数/10 ms。 */
     int16_t left_speed, right_speed;   /* 同周期的实际编码器增量。 */ /* 保存/定义左轮实际轮速，计数/10 ms；右轮实际轮速，计数/10 ms。 */
     int16_t left_pwm, right_pwm;       /* PID 限幅、取整后的实际指令，单位 %。 */ /* 保存/定义左轮有符号 PWM 指令，百分比；右轮有符号 PWM 指令，百分比。 */
+    uint8_t left_boost, right_boost;   /* 1 表示该轮正在使用启动/堵转助力，0 表示正常 PID。 */
 } motion_state_t; /* 完成该数据类型定义，并用末尾名称作为后续声明变量的类型。 */
 
 void Motion_Control_Init(void); /* 初始化左右轮 PID，清零运动输出，再启动电机 PWM；这里只声明接口，调用时才执行。 */

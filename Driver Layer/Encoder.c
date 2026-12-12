@@ -44,8 +44,8 @@ static void encoder_sample(volatile encoder_data_t *encoder, /* 读取一次计�
 void Encoder_Update(void) /* 采样左右编码器；应在 TIM6 的轮速控制之前调用；下面是函数实现。 */
 { /* 开始采样左右编码器；应在 TIM6 的轮速控制之前调用的函数体。 */
     /* 实际接线：左轮 PC6/PC7 = TIM3，右轮 PD12/PD13 = TIM4。 */
-    encoder_sample(&encoder_left, &htim3, ENCODER_LEFT_POLARITY); /* 先采样左轮：PC6/PC7 输入到 TIM3，再按左轮编码器极性修正。 */
-    encoder_sample(&encoder_right, &htim4, ENCODER_RIGHT_POLARITY); /* 再采样右轮：PD12/PD13 输入到 TIM4，使用右轮独立极性。 */
+    encoder_sample(&encoder_left, &htim4, ENCODER_LEFT_POLARITY); /* 先采样左轮：PC6/PC7 输入到 TIM3，再按左轮编码器极性修正。 */
+    encoder_sample(&encoder_right, &htim3, ENCODER_RIGHT_POLARITY); /* 再采样右轮：PD12/PD13 输入到 TIM4，使用右轮独立极性。 */
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
 
 int16_t Encoder_Get_Left_Speed(void) /* 读取左轮最近一个 10 ms 的编码器增量；下面是函数实现。 */

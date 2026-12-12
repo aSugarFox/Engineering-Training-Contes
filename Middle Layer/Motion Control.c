@@ -1,4 +1,4 @@
-﻿/*
+/*
  * 模块简介：中间层：左右轮速度控制
  * 职责：维护停车、直接 PWM 和速度 PID 三种模式，统一向 Motor 输出左右轮控制量。
  * 输入与输出：Set_Speed 输入计数/10 ms，Set_PWM 输入有符号百分比；motion 保存目标、实际速度及最终 PWM。
@@ -16,6 +16,8 @@
 
 static pid_t wheel_pid[2]; /* 保存/定义左右轮各自独立的 PID 状态。 */
 static volatile motion_state_t motion; /* 保存/定义运动状态快照/共享状态，保存模式、目标、实测速率与 PWM。 */
+static uint8_t start_boost_active[2]; /* 每轮独立记录是否正在使用启动/堵转助力。 */
+static uint8_t start_boost_release_ticks[2]; /* 每轮连续达到释放速度的 10 ms 周期数。 */
 
 static float clamp(float value, float limit) /* 限制目标轮速或 PWM 的绝对值；下面是函数实现。 */
 { /* 开始限制目标轮速或 PWM 的绝对值的函数体。 */
@@ -23,6 +25,19 @@ static float clamp(float value, float limit) /* 限制目标轮速或 PWM 的绝
     if (value < -limit) return -limit; /* 判断：输入值  小于  -本次限幅的绝对值上界；成立时：向调用者返回本次限幅的绝对值上界。 */
     return value; /* 向调用者返回当前输入值或待处理字节。 */
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
+
+static float abs_float(float value)
+{
+    return value < 0.0f ? -value : value;
+}
+
+static void reset_start_boost(wheel_id_t wheel)
+{
+    start_boost_active[wheel] = 0U;
+    start_boost_release_ticks[wheel] = 0U;
+    if (wheel == WHEEL_LEFT) motion.left_boost = 0U;
+    else motion.right_boost = 0U;
+}
 
 static int16_t ramp_pwm(int16_t current, int16_t target) /* 限制一个周期内 PWM 的变化幅度，形成缓启动/缓减速；下面是函数实现。 */
 { /* 开始限制一个周期内 PWM 的变化幅度，形成缓启动/缓减速的函数体。 */
@@ -42,11 +57,9 @@ static void apply_pwm(int16_t left_percent, int16_t right_percent) /* 调用电�
 
 void Motion_Control_Init(void) /* 初始化左右轮 PID，清零运动输出，再启动电机 PWM；下面是函数实现。 */
 { /* 开始初始化左右轮 PID，清零运动输出，再启动电机 PWM的函数体。 */
-    /*
-     * 保存/定义本次限幅的绝对值上界；初值来自 闭环 PWM 绝对值上限  大于  100.0f ? 100.0f : 闭环 PWM 绝对值
-     * 上限；?: 根据条件在两个值中选择一个。
-     */
-    float limit = WHEEL_PID_PWM_LIMIT > 100.0f ? 100.0f : WHEEL_PID_PWM_LIMIT;
+    /* 固定前馈会占用一部分 PWM，PID 只使用剩余空间，抗饱和判断才与最终输出一致。 */
+    float limit = WHEEL_PID_PWM_LIMIT - WHEEL_PID_FEEDFORWARD_PERCENT;
+    if (limit < 0.0f) limit = 0.0f;
     PID_Init(&wheel_pid[WHEEL_LEFT], WHEEL_LEFT_KP, WHEEL_LEFT_KI, WHEEL_LEFT_KD, /* 设置控制器增益与限幅，然后清空历史误差和积分。 */
              limit, WHEEL_PID_I_LIMIT); /* 继续上一行的参数或运算：本次限幅的绝对值上界；轮速积分项对输出的最大贡献，PWM 百分点。 */
     PID_Init(&wheel_pid[WHEEL_RIGHT], WHEEL_RIGHT_KP, WHEEL_RIGHT_KI, WHEEL_RIGHT_KD, /* 设置控制器增益与限幅，然后清空历史误差和积分。 */
@@ -60,6 +73,8 @@ void Motion_Control_Set_PWM(int16_t left_percent, int16_t right_percent) /* 切�
     uint32_t primask = Board_Enter_Critical(); /* 保存/定义进入临界区之前的中断屏蔽状态；初值来自 Board_Enter_Critical()。 */
     PID_Reset(&wheel_pid[WHEEL_LEFT]); /* 清空控制器历史状态；不改 kp、ki、kd 和限幅参数。 */
     PID_Reset(&wheel_pid[WHEEL_RIGHT]); /* 清空控制器历史状态；不改 kp、ki、kd 和限幅参数。 */
+    reset_start_boost(WHEEL_LEFT);
+    reset_start_boost(WHEEL_RIGHT);
     motion.left_target = motion.right_target = 0.0f; /* 直接 PWM 模式不使用速度目标，将左右目标一并清零。 */
     motion.mode = (left_percent || right_percent) ? MOTION_OPEN_LOOP : MOTION_STOP; /* 任意一轮 PWM 非零就选择开环模式；两轮都为零则选择停车模式。 */
     apply_pwm((int16_t)clamp(left_percent, 100.0f), (int16_t)clamp(right_percent, 100.0f)); /* 调用电机驱动并保存最终左右 PWM 指令供日志读取。 */
@@ -78,8 +93,16 @@ void Motion_Control_Set_Speed(float left_counts, float right_counts) /* 保存�
                           left_counts * motion.left_target < 0.0f); /* 新旧目标乘积小于零说明左右符号相反，即左轮目标发生反向。 */
     reset_right = (uint8_t)(motion.mode != MOTION_SPEED_PID || right_counts == 0.0f || /* 右轮切入闭环、目标为零或反向时，同样需要重置。 */
                            right_counts * motion.right_target < 0.0f); /* 用新旧右轮目标的乘积判断是否反向。 */
-    if (reset_left) PID_Reset(&wheel_pid[WHEEL_LEFT]); /* 只有需要重置时才清左轮 PID；同向连续设速保留积分。 */
-    if (reset_right) PID_Reset(&wheel_pid[WHEEL_RIGHT]); /* 只清需要重置的右轮 PID，避免每次设速都丢失积分。 */
+    if (reset_left)
+    {
+        PID_Reset(&wheel_pid[WHEEL_LEFT]); /* 只有需要重置时才清左轮 PID；同向连续设速保留积分。 */
+        reset_start_boost(WHEEL_LEFT);
+    }
+    if (reset_right)
+    {
+        PID_Reset(&wheel_pid[WHEEL_RIGHT]); /* 只清需要重置的右轮 PID，避免每次设速都丢失积分。 */
+        reset_start_boost(WHEEL_RIGHT);
+    }
     motion.left_target = left_counts; /* 保存左轮目标，TIM6 下一次中断会读取它并计算 PWM。 */
     motion.right_target = right_counts; /* 保存右轮目标；这里设的是速度目标，不是直接驱动电机。 */
     motion.mode = (left_counts != 0.0f || right_counts != 0.0f) ? MOTION_SPEED_PID : MOTION_STOP; /* 有任意非零速度目标就进入速度闭环；两轮目标都为零就停车。 */
@@ -147,18 +170,65 @@ void Motion_Control_Stop(void) /* 立即清零左右 PWM 和目标，退出速�
     Motion_Control_Set_PWM(0, 0); /* 通过统一开环接口立即清零两轮输出，并清 PID 与速度目标；停车不缓慢爬坡。 */
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
 
-static int16_t wheel_update(pid_t *pid, float target, int16_t speed) /* 计算单轮 PID 修正、方向前馈和限幅，返回整数 PWM；下面是函数实现。 */
+static int16_t wheel_update(wheel_id_t wheel, pid_t *pid, float target, int16_t speed) /* 计算单轮 PID 与启动助力，返回整数 PWM。 */
 { /* 开始计算单轮 PID 修正、方向前馈和限幅，返回整数 PWM的函数体。 */
     float output; /* 保存/定义算法输出值或用于写出结果的指针。 */
+    float target_abs;
+    float directed_speed;
     if (target == 0.0f) /* 该轮速度目标为零时直接进入清控制器和零输出分支。 */
     { /* 开始此分支/循环/数据定义的代码块。 */
         PID_Reset(pid); /* 清空控制器历史状态；不改 kp、ki、kd 和限幅参数。 */
+        reset_start_boost(wheel);
         return 0; /* 零目标释放电机，不做位置保持。 */ /* 该轮目标为零，返回零 PWM；不执行位置保持。 */
     } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
-    output = PID_Calc(pid, target, speed); /* 先用目标轮速减编码器实际轮速，计算该轮的 PWM 修正量。 */
-    output += target > 0.0f ? WHEEL_PID_FEEDFORWARD_PERCENT : /* 正向目标加正前馈，负向目标加下一行的负前馈；?: 根据条件选择两个值之一。 */
-                              -WHEEL_PID_FEEDFORWARD_PERCENT; /* 反向目标时使用负前馈，使输出朝反转方向；当前前馈幅值为 35 个百分点。 */
-    output = clamp(output, WHEEL_PID_PWM_LIMIT); /* 前馈叠加后再限制 PWM 总输出，避免超过允许百分比。 */
+
+    target_abs = abs_float(target);
+    directed_speed = target > 0.0f ? (float)speed : -(float)speed;
+    if (target > 0.0f || target_abs < WHEEL_START_BOOST_MIN_TARGET_COUNTS)
+    {
+        /* 55%固定助力只用于后退堵转恢复；前进始终由正常速度PID连续控制。 */
+        reset_start_boost(wheel);
+    }
+    else if (start_boost_active[wheel] != 0U)
+    {
+        if (directed_speed >= WHEEL_START_BOOST_RELEASE_SPEED_COUNTS)
+        {
+            if (start_boost_release_ticks[wheel] < WHEEL_START_BOOST_RELEASE_TICKS)
+                start_boost_release_ticks[wheel]++;
+            if (start_boost_release_ticks[wheel] >= WHEEL_START_BOOST_RELEASE_TICKS)
+            {
+                reset_start_boost(wheel);
+                PID_Reset(pid); /* 恢复闭环前清除堵转前的积分和历史反馈，避免突然冲击。 */
+            }
+        }
+        else
+        {
+            start_boost_release_ticks[wheel] = 0U;
+        }
+    }
+    else if (directed_speed < WHEEL_START_BOOST_ENTER_SPEED_COUNTS)
+    {
+        /* 低速或堵转后立即使用实测可恢复的固定 PWM，避免 PID 先冲到过高占空比。 */
+        start_boost_active[wheel] = 1U;
+        start_boost_release_ticks[wheel] = 0U;
+        PID_Reset(pid); /* 助力期间不再计算 PID，因此这里清除旧积分。 */
+    }
+
+    if (start_boost_active[wheel] != 0U)
+    {
+        if (wheel == WHEEL_LEFT) motion.left_boost = 1U;
+        else motion.right_boost = 1U;
+        output = target > 0.0f ? WHEEL_START_BOOST_PWM_PERCENT :
+                                 -WHEEL_START_BOOST_PWM_PERCENT;
+        return (int16_t)(output >= 0.0f ? output + 0.5f : output - 0.5f);
+    }
+
+    if (wheel == WHEEL_LEFT) motion.left_boost = 0U;
+    else motion.right_boost = 0U;
+    output = PID_Calc(pid, target, speed); /* 轮子已经转动后才恢复正常速度闭环。 */
+    output += target > 0.0f ? WHEEL_PID_FEEDFORWARD_PERCENT : /* 正向目标加正前馈，负向目标加下一行的负前馈。 */
+                              -WHEEL_PID_FEEDFORWARD_PERCENT; /* 反向目标使用负前馈，当前幅值为 35 个 PWM 百分点。 */
+    output = clamp(output, WHEEL_PID_PWM_LIMIT); /* 前馈叠加后再限制 PWM 总输出。 */
     return (int16_t)(output >= 0.0f ? output + 0.5f : output - 0.5f); /* 按正负方向加减 0.5 后转整数，实现四舍五入，返回整数 PWM 百分比。 */
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
 
@@ -168,9 +238,9 @@ void Motion_Control_Update(void) /* TIM6 中读取实际轮速，执行闭环并
     motion.left_speed = Encoder_Get_Left_Speed(); /* 读取 TIM6 刚刚采样的左轮实际计数增量。 */
     motion.right_speed = Encoder_Get_Right_Speed(); /* 读取同一控制周期的右轮实际计数增量。 */
     if (motion.mode != MOTION_SPEED_PID) return; /* 停车或开环时只更新反馈记录，不让 PID 覆盖当前开环指令。 */
-    left = wheel_update(&wheel_pid[WHEEL_LEFT], motion.left_target, motion.left_speed); /* 按左轮目标和反馈计算左轮期望 PWM。 */
-    right = wheel_update(&wheel_pid[WHEEL_RIGHT], motion.right_target, motion.right_speed); /* 按右轮独立 PID 参数计算右轮期望 PWM。 */
-    apply_pwm(ramp_pwm(motion.left_pwm, left), /* 左轮 PWM 先经过每周期变化限制，再准备送给驱动。 */
-              ramp_pwm(motion.right_pwm, right)); /* 右轮也独立经过相同缓变，随后一次性写出两轮输出。 */
+    left = wheel_update(WHEEL_LEFT, &wheel_pid[WHEEL_LEFT], motion.left_target, motion.left_speed); /* 按左轮目标和反馈计算左轮期望 PWM。 */
+    right = wheel_update(WHEEL_RIGHT, &wheel_pid[WHEEL_RIGHT], motion.right_target, motion.right_speed); /* 按右轮独立 PID 参数计算右轮期望 PWM。 */
+    apply_pwm(start_boost_active[WHEEL_LEFT] != 0U ? left : ramp_pwm(motion.left_pwm, left),
+              start_boost_active[WHEEL_RIGHT] != 0U ? right : ramp_pwm(motion.right_pwm, right));
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
 

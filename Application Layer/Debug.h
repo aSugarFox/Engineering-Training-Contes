@@ -39,6 +39,9 @@ void Debug_Queue_Mission_Grab(uint8_t attempt, const char *result, /* 排队记�
                               int32_t count, const char *action); /* 声明/传入数量或计数值，具体单位由本函数用途决定；抓取检查之后计划执行的动作名称。 */
 /* 探查、换目标和恢复日志，随 Debug_Send_Mission_Log 发送。 */
 void Debug_Queue_Mission_Target(const char *event, uint8_t from_type, uint8_t to_type);
+/* 安全区对准成功或触及限角时记录一次：像素X、航向、修正角和处理动作。 */
+void Debug_Queue_Mission_Zone(int32_t x_px, float yaw_deg,
+                              float correction_deg, const char *action);
 void Debug_Queue_Mission_Ramp(float pitch_deg, float baseline_deg, /* 排队记录坡面姿态变化及对应行程；下面是函数实现。 */
                               float delta_deg, float distance_mm); /* 声明/传入相对基准的角度变化；本次或目标行程，单位毫米。 */
 /* 以下发送函数彼此独立；在 Application_Update 中注释对应调用即可关闭该类输出。 */
@@ -46,6 +49,7 @@ void Debug_Queue_Mission_Stop(void); /* 排队记录停车后的左右目标速�
 void Debug_Send_Command_Reply(void); /* 发送 @START、@STATUS 等命令的回复。 */
 void Debug_Send_Encoder_Count(void); /* @MON,1 后周期发送左右轮累计编码器值。 */
 void Debug_Send_Encoder_Speed(void); /* @MON,1 后周期发送左右轮最近 10 ms 编码器增量。 */
+void Debug_Send_Motor_State(void); /* @MON,1 后发送速度目标、实测速率、PWM和启动助力状态。 */
 void Debug_Send_Position(void); /* 每 200 ms 发送当前地图 X、Y 坐标，单位毫米。 */
 void Debug_Send_Mission_Log(void); /* 发送状态切换、运行、抓取和坡道等任务日志。 */
 void Debug_Send_Vision_Command(void); /* 转发主控发往视觉的命令，格式 V_TX,FIND_BLOCK。 */

@@ -47,12 +47,12 @@ void Application_Init(void) /* 鍒濆鍖栧畬鏁存瘮璧涙祦绋嬮渶瑕�
 
 void Application_Update(void)
 {
-//	Motion_Control_Set_PWM(60, 60); /* 单独测试电机时使用。 */
+//	Motion_Control_Set_PWM(45, 0); /* 单独测试电机时使用。 */
 //	Motion_Control_Set_RPM (55.0f, 55.0f);
 // PWM_Servo_Set_Pulse(SERVO_GRIPPER_LIFT, 2140);//2140，1560
 
 ///* 夹爪开合：TIM2_CH2，PB3 */
-// PWM_Servo_Set_Pulse(SERVO_GRIPPER_CLAW, 1640);//1640，1260
+// PWM_Servo_Set_Pulse(SERVO_GRIPPER_CLAW, 1260);//1640，1260
 
 ///* 摄像头升降：TIM2_CH3，PB10 */
 // PWM_Servo_Set_Pulse(SERVO_CAMERA_LIFT, 1790);//1790，1970
@@ -63,9 +63,10 @@ void Application_Update(void)
 
 //    /* 各类串口输出可分别注释；@MON,1 后输出编码器监视。 */
     Debug_Send_Command_Reply(); /* 命令回复，例如 MISSION START、STATUS。 */
-//    Debug_Send_Encoder_Count(); /* @MON,1 后发送左右轮累计编码器值。 */
+    Debug_Send_Encoder_Count(); /* @MON,1 后发送左右轮累计编码器值。 */
 //    Debug_Send_Encoder_Speed(); /* @MON,1 后发送左右轮每 10 ms 增量。 */
-////    Debug_Send_Position();      /* 每 200 ms 发送当前地图 X、Y 坐标。 */
+    Debug_Send_Motor_State();    /* @MON,1 后发送闭环目标、实测速度、PWM与启动助力状态。 */
+    Debug_Send_Position();      /* 每 200 ms 发送当前地图 X、Y 坐标。 */
     Debug_Send_Vision_Command(); /* 主控发往视觉的命令；注释本行即可关闭显示。 */
     Debug_Send_Mission_Log();   /* 任务状态、抓取、运送等日志。 */
     Debug_Send_Vision_Log();    /* 视觉板原始消息转发。 */

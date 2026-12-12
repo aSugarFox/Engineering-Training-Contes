@@ -50,9 +50,9 @@ static target_observation_t target_candidates[VISION_CANDIDATE_COUNT]; /* 保存
 typedef enum { PROBE_IDLE = 0, PROBE_SCANNING, PROBE_RESTORE, PROBE_SETTLING } target_probe_phase_t;
 static target_probe_phase_t target_probe_phase;
 static target_observation_t probe_target;
-static task_target_t probe_type, next_probe_type;
+static task_target_t probe_type;
 static uint32_t target_probe_tick, last_target_probe_tick;
-static uint8_t target_switched;
+static uint8_t target_switch_used; /* 每轮抓取最多真正切换一次高价值目标；探查失败不消耗机会。 */
 static uint8_t target_identity_locked; /* 漏检保留原坐标关联；更换视角后重新建锁。 */
 static cargo_zone_t cargo_zone; /* 保存/定义当前确认货物应送往的区域类型。 */
 
@@ -62,12 +62,13 @@ static uint32_t turn_stable_tick; /* 保存/定义进入转角容差范围后的
 static uint8_t team_selected; /* 保存/定义队伍是否已经选定。 */
 static uint8_t team_sent, vision_reset_pending; /* 保存/定义本轮是否已经成功发送队伍指令；是否需要先发送视觉重置指令。 */
 static uint8_t command_sent; /* 保存/定义本状态的命令/分段动作标记，进入状态时清零。 */
-static uint8_t return_to_search_point; /* 首次搜索前是否需要导航到地图中心。 */
+static uint8_t return_to_search_point; /* 尚未完成的找寻点导航；到点或确认抓取成功才清零。 */
 static uint8_t initial_scatter_pending;
 static uint8_t stop_after_search_point; /* 完成一轮后，抵达地图中心就停车。 */
 static uint8_t search_after_safe_turn; /* 投放退出后先转离安全区，转向完成才重新开启物块识别。 */
 static uint8_t delivery_success; /* 保存/定义是否按当前距离/检测条件判定本次运送成功。 */
 static uint8_t ramp_seen; /* 保存/定义本段推进是否观察到足够的俯仰变化。 */
+static float safe_push_before_release_mm; /* 本轮按货物类别锁存的推进距离；正常退出和异常后退都沿用。 */
 static float pitch_baseline_deg; /* 保存/定义启动时俯仰基准，单位度。 */
 static float search_last_yaw_deg; /* 保存/定义上一轮搜索累计角度时使用的地图航向。 */
 static float search_accumulated_deg; /* 保存/定义本次搜索累计转动角度的绝对值之和。 */
@@ -100,15 +101,22 @@ static float mission_start_x_mm, mission_start_y_mm;
 static float recovery_back_distance_mm;
 static int8_t recovery_direction;
 static uint8_t zone_recheck_pending; /* 视觉明确要求有效抓取结果时，才重新确认货物。 */
-static uint8_t target_motion_blocked, target_jump_pending; /* 漏检/跳变后先停车，可靠新帧恢复运动。 */
+static uint8_t target_motion_blocked; /* 原目标持续丢失后停止运动，等待重新全局搜索。 */
 static uint8_t target_no_target_frames; /* 当前接近阶段连续未看到物块的帧数。 */
 static uint8_t fine_edge_frames, fine_realign_attempts;
+static uint32_t vision_shake_started_tick, vision_shake_last_switch_tick;
+static int8_t vision_shake_last_direction;
+static uint8_t vision_shake_switch_count;
+static uint32_t vision_progress_started_tick; /* 当前接近阶段最近一次取得明显纵向进展的时间。 */
+static int32_t vision_progress_anchor_y; /* 本轮进度检查的目标底边Y基准；负数表示尚未收到有效目标。 */
+static uint8_t separate_restart_global; /* 撞散完成后是否抬高摄像头并重新选择目标。 */
 static uint8_t zone_command_active; /* FIND_ZONE 已发出，找区/对准切换不重发。 */
 static uint32_t zone_last_seen_tick;
 static float zone_search_center_deg, zone_search_range_deg;
 static int8_t zone_scan_direction;
 static uint8_t zone_scan_sides;
 static uint8_t zone_loss_cycles; /* 连续完整扫描或对准丢失的轮数。 */
+static uint8_t separate_recovery_attempts; /* 撞散后退堵转时只转向重试一次。 */
 
 static void start_recovery(task_state_t failed_state, const char *reason);
 static uint8_t state_is_recovering(task_state_t state);
@@ -119,6 +127,80 @@ static float absolute_float(float value) /* 取得浮点数绝对值，用于误
 { /* 开始取得浮点数绝对值，用于误差大小判断的函数体。 */
     return value < 0.0f ? -value : value; /* 按条件选择返回值；?: 左侧条件为真取冒号前的值，否则取冒号后的值。 */
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
+
+/* 清除本轮视觉左右摇头检测；每次状态切换都会重新计时。 */
+static void reset_vision_head_shake(void)
+{
+    vision_shake_started_tick = 0U;
+    vision_shake_last_switch_tick = 0U;
+    vision_shake_last_direction = 0;
+    vision_shake_switch_count = 0U;
+}
+
+/* 只有目标横向误差在容差外反复跨过中心线，才认为正在持续摇头。 */
+static uint8_t update_vision_head_shake(uint32_t now, float x_error,
+                                        float deadband_px)
+{
+    int8_t direction;
+
+    if (absolute_float(x_error) <= deadband_px)
+    {
+        if (vision_shake_last_switch_tick != 0U &&
+            now - vision_shake_last_switch_tick >= VISION_SHAKE_RESET_MS)
+            reset_vision_head_shake();
+        return 0U;
+    }
+
+    direction = x_error > 0.0f ? 1 : -1;
+    if (vision_shake_last_direction == 0)
+    {
+        vision_shake_last_direction = direction;
+        return 0U;
+    }
+
+    if (vision_shake_last_switch_tick != 0U &&
+        now - vision_shake_last_switch_tick >= VISION_SHAKE_RESET_MS)
+    {
+        reset_vision_head_shake();
+        vision_shake_last_direction = direction;
+        return 0U;
+    }
+
+    if (direction == vision_shake_last_direction) return 0U;
+
+    vision_shake_last_direction = direction;
+    vision_shake_last_switch_tick = now;
+    if (vision_shake_switch_count == 0U) vision_shake_started_tick = now;
+    if (vision_shake_switch_count < 255U) ++vision_shake_switch_count;
+
+    return (uint8_t)(vision_shake_switch_count >= VISION_SHAKE_MIN_SWITCHES &&
+                     now - vision_shake_started_tick >= VISION_SHAKE_TIMEOUT_MS);
+}
+
+/* 每次切换接近状态后重新记录纵向进度，避免沿用上一视角的Y坐标。 */
+static void reset_vision_progress(void)
+{
+    vision_progress_started_tick = 0U;
+    vision_progress_anchor_y = -1;
+}
+
+/* 目标底边Y长期没有增加，说明物块被挡住或车体无法继续靠近。 */
+static uint8_t update_vision_progress(uint32_t now, int32_t target_y)
+{
+    if (vision_progress_anchor_y < 0)
+    {
+        vision_progress_anchor_y = target_y;
+        vision_progress_started_tick = now;
+        return 0U;
+    }
+    if (target_y >= vision_progress_anchor_y + VISION_PROGRESS_MIN_Y_PX)
+    {
+        vision_progress_anchor_y = target_y;
+        vision_progress_started_tick = now;
+        return 0U;
+    }
+    return (uint8_t)(now - vision_progress_started_tick >= VISION_PROGRESS_TIMEOUT_MS);
+}
 
 static int32_t absolute_int32(int32_t value) /* 取得 32 位计数差的绝对值，用于距离或像素差比较；下面是函数实现。 */
 { /* 开始取得 32 位计数差的绝对值，用于距离或像素差比较的函数体。 */
@@ -250,23 +332,24 @@ static void change_state(task_state_t next_state, const char *reason)
     turn_stable_tick = 0U;
     last_approach_target_tick = 0U;
     last_valid_target_tick = state_started_tick;
-    target_motion_blocked = target_jump_pending = 0U;
+    target_motion_blocked = 0U;
     target_no_target_frames = 0U;
+    memset(&jump_target, 0, sizeof(jump_target));
     fine_edge_frames = 0U;
     Safety_Protection_Reset_Stall();
     Vision_Control_Reset_Stability();
+    reset_vision_head_shake();
+    reset_vision_progress();
     Motion_Control_Stop();
     if (next_state == TASK_CHECK_TARGET)
     {
         block_search_active = 0U; /* CHECK_GRAB 会结束物块搜索。 */
         grab_check_attempts = 0U;
         grab_result_pending = 0U;
+        separate_restart_global = 0U;
         command_sent_tick = state_started_tick;
     }
-    if (next_state == TASK_CAMERA_SEARCH &&
-        (previous_state == TASK_COARSE_APPROACH || previous_state == TASK_FINE_APPROACH ||
-         previous_state == TASK_SEARCH_TARGET))
-        search_direction = (int8_t)-search_direction;
+    /* 丢失目标后保持原搜索方向，避免每次重获失败都左右反转形成摇头。 */
 
     switch (next_state)
     {
@@ -283,8 +366,7 @@ static void change_state(task_state_t next_state, const char *reason)
             begin_segment(); /* 记录实际朝向；退出沿此方向直退。 */
             break;
         case TASK_CAMERA_SEARCH:
-            target_switched = target_identity_locked = 0U;
-            next_probe_type = TASK_TARGET_INJURED;
+            target_identity_locked = 0U;
             last_target_probe_tick = state_started_tick;
             block_search_active = 0U;
             memset(&probe_target, 0, sizeof(probe_target));
@@ -294,7 +376,6 @@ static void change_state(task_state_t next_state, const char *reason)
             PWM_Servo_Set_Pulse(SERVO_GRIPPER_LIFT, GRIPPER_LIFT_WORK_US);
             PWM_Servo_Set_Pulse(SERVO_GRIPPER_CLAW, GRIPPER_CLAW_OPEN_US);
             memset(&target, 0, sizeof(target));
-            memset(&jump_target, 0, sizeof(jump_target));
             memset(target_candidates, 0, sizeof(target_candidates));
             break;
         case TASK_ALIGN_PUSH_POINT:
@@ -323,7 +404,6 @@ static void change_state(task_state_t next_state, const char *reason)
             PWM_Servo_Set_Pulse(SERVO_GRIPPER_CLAW, GRIPPER_CLAW_OPEN_US);
             target.valid = 0U;
             target.stable_frames = 0U;
-            memset(&jump_target, 0, sizeof(jump_target));
             memset(target_candidates, 0, sizeof(target_candidates));
             Vision_Control_Reset_PID();
             break;
@@ -332,7 +412,6 @@ static void change_state(task_state_t next_state, const char *reason)
             PWM_Servo_Set_Pulse(SERVO_CAMERA_LIFT, CAMERA_VERIFY_US);
             target.valid = 0U;
             target.stable_frames = 0U;
-            memset(&jump_target, 0, sizeof(jump_target));
             memset(target_candidates, 0, sizeof(target_candidates));
             Vision_Control_Reset_PID();
             break;
@@ -354,6 +433,9 @@ static void change_state(task_state_t next_state, const char *reason)
             segment_yaw_deg = nav_target_yaw_deg;
             break;
         case TASK_REJECT_TARGET:
+            separate_recovery_attempts = 0U;
+            PWM_Servo_Set_Pulse(SERVO_GRIPPER_CLAW, GRIPPER_CLAW_OPEN_US);
+            break;
         case TASK_SEPARATE_OPEN:
         case TASK_FIRST_SCATTER_OPEN:
         case TASK_RELEASE_TARGET:
@@ -735,7 +817,7 @@ static void update_target_observation(const vision_message_t *message)
         if (target.stable_frames >= VISION_TARGET_STABLE_FRAMES)
         {
             target_no_target_frames = 0U;
-            target_motion_blocked = target_jump_pending = 0U;
+            target_motion_blocked = 0U;
             if (task.selected_target != TASK_TARGET_NONE) target_identity_locked = 1U;
         }
         return;
@@ -747,28 +829,33 @@ static void update_target_observation(const vision_message_t *message)
     if (absolute_int32(dx) > VISION_TRACK_MAX_JUMP_PX ||
         absolute_int32(dy) > VISION_TRACK_MAX_JUMP_PX)
     {
-        /* 单帧大跳先不换；同一区域连续出现两帧，说明目标确实移动到了新位置。 */
+        /* 视觉在多个同类物块间切换时，先要求新坐标连续稳定两帧，再接管旧目标。 */
         if (jump_target.valid != 0U && jump_target.type == type &&
             now - jump_target.tick <= VISION_TARGET_TIMEOUT_MS &&
-            absolute_int32(message->x - jump_target.x) <= VISION_SEARCH_STABLE_DELTA_PX &&
-            absolute_int32(message->y - jump_target.y) <= VISION_SEARCH_STABLE_DELTA_PX)
+            absolute_int32(message->x - jump_target.x) <= VISION_TARGET_STABLE_DELTA_PX &&
+            absolute_int32(message->y - jump_target.y) <= VISION_TARGET_STABLE_DELTA_PX)
         {
             if (jump_target.stable_frames < 255U) ++jump_target.stable_frames;
         }
         else
+        {
             jump_target.stable_frames = 1U;
+        }
         jump_target.type = type;
         jump_target.x = message->x;
         jump_target.y = message->y;
         jump_target.tick = now;
         jump_target.valid = 1U;
-        target_jump_pending = 1U;
+
         if (jump_target.stable_frames >= VISION_TARGET_STABLE_FRAMES)
         {
-            target = jump_target;
+            target = jump_target; /* 同类别坐标重获，不消耗高价值目标切换机会。 */
             memset(&jump_target, 0, sizeof(jump_target));
             target_no_target_frames = 0U;
-            target_motion_blocked = target_jump_pending = 0U;
+            target_motion_blocked = 0U;
+            last_valid_target_tick = target.tick;
+            last_approach_target_tick = 0U;
+            Vision_Control_Reset_PID();
         }
         return;
     }
@@ -787,7 +874,7 @@ static void update_target_observation(const vision_message_t *message)
     target.tick = now;
     target.valid = 1U;
     target_no_target_frames = 0U;
-    target_motion_blocked = target_jump_pending = 0U;
+    target_motion_blocked = 0U;
 }
 
 static void update_zone_observation(const vision_message_t *message)
@@ -913,7 +1000,6 @@ static void service_vision(void) /* 取完待处理视觉消息，转发日志�
                         VISION_TARGET_LOST_CONTINUE_MS)
                 {
                     target_motion_blocked = 1U;
-                    target_jump_pending = 0U;
                     target.valid = 0U;
                     target.stable_frames = 0U;
                     last_approach_target_tick = 0U;
@@ -1049,11 +1135,12 @@ static void update_target_probe(uint32_t now)
             Debug_Queue_Mission_Target("SWITCH", (uint8_t)task.selected_target,
                                        (uint8_t)probe_target.type);
             task.selected_target = probe_target.type;
+            target_switch_used = 1U; /* 只有实际切换成功，才消耗本轮唯一切换机会。 */
             target = probe_target;
             memset(&jump_target, 0, sizeof(jump_target));
-            target_switched = target_identity_locked = 1U;
+            target_identity_locked = 1U;
             target_probe_phase = PROBE_IDLE;
-            target_motion_blocked = target_jump_pending = target_no_target_frames = 0U;
+            target_motion_blocked = target_no_target_frames = 0U;
             last_valid_target_tick = target.tick;
             last_approach_target_tick = 0U;
             command_sent_tick = block_search_tick;
@@ -1085,13 +1172,15 @@ static void update_target_probe(uint32_t now)
         return;
     }
     if (task.state != TASK_COARSE_APPROACH || task.first_green_delivered == 0U ||
-        target_switched != 0U || target.valid == 0U || target_motion_blocked != 0U ||
+        target_switch_used != 0U || target.valid == 0U || target_motion_blocked != 0U ||
         now - target.tick > VISION_BLOCK_CONTROL_HOLD_MS ||
         now - last_target_probe_tick < VISION_TARGET_PROBE_INTERVAL_MS ||
         target.y >= (int32_t)VISION_COARSE_STOP_Y) return;
-    if (task.selected_target == TASK_TARGET_NORMAL) probe_type = next_probe_type;
-    else if (task.selected_target == TASK_TARGET_CORE) probe_type = TASK_TARGET_INJURED;
-    else return;
+    if (task.selected_target == TASK_TARGET_NORMAL ||
+        task.selected_target == TASK_TARGET_CORE)
+        probe_type = TASK_TARGET_INJURED; /* 本次机会优先探查价值最高的伤员。 */
+    else
+        return;
     if (target_is_allowed(probe_type) == 0U)
     {
         probe_type = TASK_TARGET_CORE; /* 已载材料时不混抓伤员。 */
@@ -1099,11 +1188,11 @@ static void update_target_probe(uint32_t now)
             target_priority(probe_type) <= target_priority(task.selected_target)) return;
     }
     if (send_block_search(probe_type) != HAL_OK) return;
+
     block_search_active = 1U;
     block_search_type = probe_type;
     block_search_tick = target_probe_tick = now;
     target_probe_phase = PROBE_SCANNING;
-    next_probe_type = probe_type == TASK_TARGET_INJURED ? TASK_TARGET_CORE : TASK_TARGET_INJURED;
     memset(&probe_target, 0, sizeof(probe_target));
     Debug_Queue_Mission_Target("PROBE", (uint8_t)task.selected_target, (uint8_t)probe_type);
 }
@@ -1151,6 +1240,18 @@ static int8_t update_visual_approach(float target_x,
     last_valid_target_tick = target.tick;
     if (target.tick == last_approach_target_tick) return 0;
     last_approach_target_tick = target.tick;
+    if (target_probe_phase == PROBE_IDLE &&
+        update_vision_head_shake(now, target_x - (float)target.x, x_tolerance))
+    {
+        Motion_Control_Stop();
+        return -3; /* 连续左右摇头超时，交给状态机执行一次撞散。 */
+    }
+    if (target_probe_phase == PROBE_IDLE &&
+        update_vision_progress(now, target.y) != 0U)
+    {
+        Motion_Control_Stop();
+        return -4; /* 目标长时间没有靠近，交给状态机执行一次撞散。 */
+    }
     if (task.state == TASK_FINE_APPROACH)
     {
         if (target.y >= VISION_FINE_REALIGN_TRIGGER_Y &&
@@ -1185,6 +1286,15 @@ static float distance_to_navigation_target(void)
     return sqrtf(dx * dx + dy * dy);
 }
 
+/* 前往推点时按剩余距离减速，远处保持高速，接近后给航向修正留出时间。 */
+static float push_point_drive_speed(void)
+{
+    float distance = distance_to_navigation_target();
+    if (distance <= NAV_DRIVE_SLOW_DISTANCE_MM) return NAV_DRIVE_SLOW_SPEED_COUNTS;
+    if (distance <= NAV_DRIVE_MEDIUM_DISTANCE_MM) return NAV_DRIVE_MEDIUM_SPEED_COUNTS;
+    return NAV_DRIVE_SPEED_COUNTS;
+}
+
 /* 按货物选择推点，不重置货物和比赛进度。 */
 static void select_push_point(void)
 {
@@ -1215,7 +1325,7 @@ static uint8_t push_start_needs_retry(void)
     return 0U;
 }
 
-/* 没识别到左右分区时重新对正入口，再继续找区；不允许盲推。 */
+/* 未对准、丢失或找不到安全区时，回正入口后重新找区。 */
 static void start_push_point_retry(const char *reason)
 {
     zone_command_active = 0U;
@@ -1224,6 +1334,20 @@ static void start_push_point_retry(const char *reason)
     nav_target_yaw_deg = task.team == TASK_TEAM_RED ?
                          PUSH_POINT_RED_YAW_DEG : PUSH_POINT_BLUE_YAW_DEG;
     change_state(TASK_ALIGN_PUSH_POINT, reason);
+}
+
+static void start_safe_push(float push_yaw_deg)
+{
+    Debug_Queue_Mission_Zone(zone_target.x, push_yaw_deg,
+                            Navigation_Angle_Error(push_yaw_deg, zone_search_center_deg),
+                            "ALIGNED");
+    nav_target_yaw_deg = push_yaw_deg; /* 保留视觉对准时的实际航向，沿此方向推进。 */
+    safe_push_before_release_mm = cargo_zone == CARGO_ZONE_INJURED ?
+                                  SAFE_PUSH_INJURED_BEFORE_RELEASE_MM :
+                                  SAFE_PUSH_MATERIAL_BEFORE_RELEASE_MM;
+    delivery_success = 0U;
+    ramp_seen = 0U;
+    set_state(TASK_PUSH_BEFORE_RELEASE);
 }
 
 static uint8_t grab_has_details(void)
@@ -1283,6 +1407,7 @@ static uint8_t check_grab_result(void)
     /* 简版没有分类数据，不推测或补填各类别数量。 */
     cargo_zone = checked_zone;
     task.cargo_count = (uint8_t)grab_count;
+    return_to_search_point = 0U; /* 抓取复核通过，取消未完成的找寻点导航，转为运输。 */
     return 1U;
 }
 
@@ -1292,6 +1417,7 @@ static uint8_t state_is_moving(task_state_t state) /* 判断当前状态是否�
     { /* 开始此分支/循环/数据定义的代码块。 */
         case TASK_EXIT_START: /* 当前状态/枚举为“按初始航向离开起点”时进入此分支。 */
         case TASK_FIRST_CENTER_TURN:
+        case TASK_FIRST_CENTER_DRIVE:
         case TASK_TURN_TO_SEARCH: /* 当前状态/枚举为“先转向下一搜索点”时进入此分支。 */
         case TASK_DRIVE_TO_SEARCH: /* 当前状态/枚举为“导航到下一搜索点”时进入此分支。 */
         case TASK_SEARCH_TARGET: /* 当前状态/枚举为“转动搜索并筛选允许抓取的候选物块”时进入此分支。 */
@@ -1401,19 +1527,24 @@ static void finish_recovery(void)
             set_state(TASK_ALIGN_PUSH_POINT);
             break;
         case TASK_FIND_ZONE:
-            set_state(TASK_FIND_ZONE); /* 保留本轮找区命令与扫描中心，不回原角度重查货物。 */
+            start_push_point_retry("ZONE_RECOVER");
+            break;
+        case TASK_SEPARATE_BACK:
+        case TASK_SEPARATE_RETURN:
+            set_state(recovery_resume_state); /* 小角度转开后重试原后退动作一次。 */
             break;
         case TASK_CAMERA_RETRY_LOW:
-            return_to_search_point = 0U;
-            set_state(TASK_CAMERA_RETRY_LOW);
+            if (return_to_search_point != 0U)
+                change_state(TASK_CAMERA_SEARCH, "RESUME_SEARCH_POINT");
+            else
+                set_state(TASK_CAMERA_RETRY_LOW);
             break;
         case TASK_EXIT_START:
         case TASK_CYCLE_COMPLETE:
             set_state(recovery_resume_state);
             break;
         default:
-            return_to_search_point = 0U;
-            set_state(TASK_CAMERA_SEARCH);
+            set_state(TASK_CAMERA_SEARCH); /* 保留尚未完成的找寻点导航。 */
             break;
     }
 }
@@ -1421,6 +1552,7 @@ static void finish_recovery(void)
 static void start_recovery(task_state_t failed_state, const char *reason)
 {
     uint8_t turn_only = 0U;
+    uint8_t heading_only = (uint8_t)(reason != NULL && strcmp(reason, "POINT_HEADING") == 0);
 
     if (failed_state == TASK_RECOVERY_BACK)
     {
@@ -1464,31 +1596,57 @@ static void start_recovery(task_state_t failed_state, const char *reason)
         case TASK_FIRST_SCATTER_OPEN:
         case TASK_FIRST_SCATTER_BACK:
             recovery_resume_state = TASK_FIRST_CENTER_TURN;
-            turn_only = 1U;
+            turn_only = heading_only;
             break;
         case TASK_TURN_TO_SEARCH:
         case TASK_DRIVE_TO_SEARCH:
             recovery_resume_state = TASK_TURN_TO_SEARCH;
-            turn_only = 1U;
+            turn_only = heading_only;
             break;
         case TASK_TURN_TO_PUSH_POINT:
         case TASK_DRIVE_TO_PUSH_POINT:
             recovery_resume_state = TASK_TURN_TO_PUSH_POINT;
-            turn_only = 1U;
+            turn_only = heading_only;
             break;
         case TASK_ALIGN_PUSH_POINT:
             recovery_resume_state = TASK_ALIGN_PUSH_POINT;
-            turn_only = 1U;
+            turn_only = heading_only;
             break;
         case TASK_FIND_ZONE:
         case TASK_ALIGN_ZONE:
             recovery_resume_state = TASK_FIND_ZONE;
-            turn_only = 1U;
+            turn_only = heading_only;
             break;
         case TASK_CAPTURE_BACK:
             recovery_resume_state = TASK_TURN_TO_PUSH_POINT;
             /* 已确认货物保持夹紧；后退脱困后继续去推点。 */
             select_push_point();
+            break;
+        case TASK_SEPARATE_BACK:
+        case TASK_SEPARATE_RETURN:
+            task.cargo_count = 0U;
+            cargo_zone = CARGO_ZONE_NONE;
+            PWM_Servo_Set_Pulse(SERVO_GRIPPER_CLAW, GRIPPER_CLAW_OPEN_US);
+            turn_only = 1U;
+            if (separate_recovery_attempts == 0U)
+            {
+                separate_recovery_attempts = 1U;
+                recovery_resume_state = failed_state;
+            }
+            else
+            {
+                separate_recovery_attempts = 0U;
+                recovery_resume_state = TASK_CAMERA_SEARCH;
+            }
+            break;
+        case TASK_SEPARATE_HIT:
+        case TASK_SEPARATE_OPEN:
+            task.cargo_count = 0U;
+            cargo_zone = CARGO_ZONE_NONE;
+            separate_recovery_attempts = 0U;
+            recovery_resume_state = TASK_CAMERA_SEARCH;
+            PWM_Servo_Set_Pulse(SERVO_GRIPPER_CLAW, GRIPPER_CLAW_OPEN_US);
+            turn_only = 1U;
             break;
         case TASK_CYCLE_COMPLETE:
             recovery_resume_state = TASK_CYCLE_COMPLETE;
@@ -1500,7 +1658,7 @@ static void start_recovery(task_state_t failed_state, const char *reason)
         case TASK_LIFT_FOR_ESCAPE:
         case TASK_ESCAPE_SAFE_ZONE:
             recovery_resume_state = TASK_CYCLE_COMPLETE;
-            recovery_back_distance_mm = SAFE_ESCAPE_DISTANCE_MM;
+            recovery_back_distance_mm = safe_push_before_release_mm + SAFE_PUSH_AFTER_RELEASE_MM;
             if (failed_state == TASK_ESCAPE_SAFE_ZONE)
             {
                 recovery_back_distance_mm -= segment_distance_mm();
@@ -1559,9 +1717,8 @@ void Task_State_Machine_Init(void) /* 清空任务上下文，初始化视觉控
     target_probe_phase = PROBE_IDLE;
     memset(&probe_target, 0, sizeof(probe_target));
     probe_type = TASK_TARGET_NONE;
-    next_probe_type = TASK_TARGET_INJURED;
     target_probe_tick = last_target_probe_tick = HAL_GetTick();
-    target_switched = target_identity_locked = 0U;
+    target_switch_used = target_identity_locked = 0U;
     grab_check_attempts = 0U; /* 清零本状态已经发送抓取检查的次数，建立下一轮处理的初始状态。 */
     last_team_tx_tick = HAL_GetTick() - VISION_TEAM_RETRY_MS; /* 更新最近一次队伍/重置指令发送时间；数据来源：读取上电以来的毫秒计数。 */
     mission_debug_tick = HAL_GetTick(); /* 更新上次周期任务日志的时间；数据来源：读取上电以来的毫秒计数。 */
@@ -1574,16 +1731,19 @@ void Task_State_Machine_Init(void) /* 清空任务上下文，初始化视觉控
     recovery_resume_state = TASK_CAMERA_SEARCH;
     sensor_resume_state = TASK_WAIT_START;
     zone_recheck_pending = zone_command_active = 0U;
-    target_motion_blocked = target_jump_pending = 0U;
+    target_motion_blocked = 0U;
     target_no_target_frames = 0U;
     fine_edge_frames = fine_realign_attempts = 0U;
+    separate_restart_global = 0U;
     zone_last_seen_tick = HAL_GetTick();
     zone_search_center_deg = 0.0f;
     zone_search_range_deg = VISION_ZONE_SEARCH_FIRST_DEG;
     zone_scan_direction = 1;
     zone_scan_sides = 0U;
     zone_loss_cycles = 0U;
+    separate_recovery_attempts = 0U;
     delivery_success = ramp_seen = 0U;
+    safe_push_before_release_mm = SAFE_PUSH_MATERIAL_BEFORE_RELEASE_MM;
 
     Vision_Control_Init(); /* 初始化视觉横向和纵向控制器以及到位计数。 */
 
@@ -1703,38 +1863,53 @@ void Task_State_Machine_Update(void)
                 set_state(TASK_FIRST_CENTER_DRIVE);
             break;
 
-        case TASK_FIRST_CENTER_DRIVE: /* 开到中心附近；途中不锁定物块。 */
-            if (distance_to_navigation_target() <= NAV_POINT_TOLERANCE_MM)
+        case TASK_FIRST_CENTER_DRIVE: /* 用开局专用速度驶入中心点附近；途中不锁定物块。 */
+        {
+            float center_distance;
+
+            nav_target_yaw_deg = Navigation_Target_Yaw(&pose, nav_target_x_mm, nav_target_y_mm);
+            center_distance = distance_to_navigation_target();
+            if (center_distance <= FIRST_CENTER_TOLERANCE_MM)
                 set_state(TASK_FIRST_SCATTER_OPEN);
-            else if (absolute_float(Navigation_Angle_Error(
-                         Navigation_Target_Yaw(&pose, nav_target_x_mm, nav_target_y_mm),
-                         pose.yaw_deg)) > NAV_DRIVE_MAX_HEADING_ERROR_DEG)
+            else if (center_distance > FIRST_CENTER_HEADING_CHECK_MIN_DISTANCE_MM &&
+                     absolute_float(Navigation_Angle_Error(
+                         nav_target_yaw_deg, pose.yaw_deg)) > NAV_DRIVE_MAX_HEADING_ERROR_DEG)
                 start_recovery(task.state, "FIRST_CENTER_HEADING");
-            else if (update_point_drive())
-                set_state(TASK_FIRST_SCATTER_OPEN);
+            else
+                drive_with_heading(FIRST_CENTER_SPEED_COUNTS, nav_target_yaw_deg);
             break;
+        }
 
         case TASK_FIRST_SCATTER_OPEN: /* 进入本状态时已张爪，这里只等舵机动作时间。 */
             if (HAL_GetTick() - state_started_tick >= GRIPPER_SERVO_SETTLE_MS)
                 set_state(TASK_FIRST_SCATTER_BACK);
             break;
 
-        case TASK_FIRST_SCATTER_BACK: /* 后退后清除首次标志，开始找首个绿色物块。 */
-            if (update_separation_drive(SEPARATE_RETURN_DISTANCE_MM,
-                                        -SEPARATE_BACK_SPEED_RPM,
+        case TASK_FIRST_SCATTER_BACK: /* 使用独立低速后退；走不出时按超时结束，避免持续满PWM堵转。 */
+            if (update_separation_drive(FIRST_SCATTER_BACK_DISTANCE_MM,
+                                        -FIRST_SCATTER_BACK_SPEED_RPM,
                                         segment_yaw_deg))
             {
                 initial_scatter_pending = 0U;
                 return_to_search_point = 0U;
                 set_state(TASK_CAMERA_SEARCH);
             }
+            else if (HAL_GetTick() - state_started_tick >= FIRST_SCATTER_BACK_TIMEOUT_MS)
+            {
+                initial_scatter_pending = 0U;
+                return_to_search_point = 0U;
+                change_state(TASK_CAMERA_SEARCH, "FIRST_SCATTER_BACK_TIMEOUT");
+            }
             break;
 
         case TASK_TURN_TO_SEARCH: /* 转向找寻点；刚退出安全区时，先转开再重新搜索。 */
 
             if (search_after_safe_turn == 0U &&
-                stop_after_search_point == 0U &&
-                try_lock_visible_target(TASK_COARSE_APPROACH)) break;
+                stop_after_search_point == 0U)
+            {
+                send_block_search_once(TASK_TARGET_NONE);
+                if (try_lock_visible_target(TASK_COARSE_APPROACH)) break;
+            }
             nav_target_yaw_deg = Navigation_Target_Yaw(&pose, nav_target_x_mm, nav_target_y_mm);
             if (update_turn(nav_target_yaw_deg))
             {
@@ -1751,8 +1926,11 @@ void Task_State_Machine_Update(void)
             break;
 
         case TASK_DRIVE_TO_SEARCH: /* 去找寻点，途中发现可靠目标可直接转入抓取。 */
-            if (stop_after_search_point == 0U &&
-                try_lock_visible_target(TASK_COARSE_APPROACH)) break;
+            if (stop_after_search_point == 0U)
+            {
+                send_block_search_once(TASK_TARGET_NONE);
+                if (try_lock_visible_target(TASK_COARSE_APPROACH)) break;
+            }
             if (distance_to_navigation_target() > NAV_POINT_TOLERANCE_MM &&
                 absolute_float(Navigation_Angle_Error(
                     Navigation_Target_Yaw(&pose, nav_target_x_mm, nav_target_y_mm), pose.yaw_deg)) >
@@ -1763,6 +1941,7 @@ void Task_State_Machine_Update(void)
             }
             if (update_point_drive())
             {
+                return_to_search_point = 0U; /* 真正到达找寻点后，再结束这次导航。 */
                 if (stop_after_search_point != 0U)
                 {
                     stop_after_search_point = 0U;
@@ -1784,8 +1963,7 @@ void Task_State_Machine_Update(void)
                 if (try_lock_visible_target(TASK_COARSE_APPROACH)) break;
                 if (return_to_search_point != 0U)
                 {
-                    return_to_search_point = 0U;
-                    set_search_point();
+                    set_search_point(); /* 安排导航时保留标记，途中抓取失败后还能继续去中心。 */
                 }
                 else
                     set_state(TASK_SEARCH_TARGET);
@@ -1820,14 +1998,19 @@ void Task_State_Machine_Update(void)
                                       -SEPARATE_BACK_SPEED_RPM,
                                       segment_yaw_deg))
                 set_state(TASK_SEPARATE_HIT);
+            else if (HAL_GetTick() - state_started_tick >= SEPARATE_BACK_TIMEOUT_MS)
+                start_recovery(task.state, "SEPARATE_BACK_TIMEOUT");
             break;
 
-        case TASK_SEPARATE_HIT: /* 进入时已闭爪，等合好后向前撞散。 */
+        case TASK_SEPARATE_HIT: /* 进入时已闭爪，等合好后以160 RPM向前撞散。 */
             if (HAL_GetTick() - state_started_tick >= GRIPPER_SERVO_SETTLE_MS &&
                 update_separation_drive(SEPARATE_HIT_DISTANCE_MM,
                                       SEPARATE_HIT_SPEED_RPM,
                                       segment_yaw_deg))
                 set_state(TASK_SEPARATE_OPEN);
+            else if (HAL_GetTick() - state_started_tick >=
+                     GRIPPER_SERVO_SETTLE_MS + SEPARATE_HIT_TIMEOUT_MS)
+                start_recovery(task.state, "SEPARATE_HIT_TIMEOUT");
             break;
 
         case TASK_SEPARATE_OPEN: /* 进入时已张爪，等张开后再后退。 */
@@ -1835,14 +2018,22 @@ void Task_State_Machine_Update(void)
                 set_state(TASK_SEPARATE_RETURN);
             break;
 
-        case TASK_SEPARATE_RETURN: /* 退回后保持相机低位，重新找原类别。 */
+        case TASK_SEPARATE_RETURN: /* 退回后：有未完成的找寻点导航就恢复高位搜索；否则按原流程重找。 */
             if (update_separation_drive(SEPARATE_RETURN_DISTANCE_MM,
                                       -SEPARATE_BACK_SPEED_RPM,
                                       segment_yaw_deg))
             {
-                return_to_search_point = 0U;
-                set_state(TASK_CAMERA_RETRY_LOW);
+                if (separate_restart_global != 0U || return_to_search_point != 0U)
+                {
+                    separate_restart_global = 0U;
+                    change_state(TASK_CAMERA_SEARCH, return_to_search_point != 0U ?
+                                 "RESUME_SEARCH_POINT" : "CLUSTER_SCATTERED");
+                }
+                else
+                    set_state(TASK_CAMERA_RETRY_LOW);
             }
+            else if (HAL_GetTick() - state_started_tick >= SEPARATE_BACK_TIMEOUT_MS)
+                start_recovery(task.state, "SEPARATE_RETURN_TIMEOUT");
             break;
 
         case TASK_CAMERA_RETRY_LOW: /* 低位重找；持续找不到，才抬相机回全局搜索。 */
@@ -1853,8 +2044,7 @@ void Task_State_Machine_Update(void)
             if (try_lock_visible_target(TASK_FINE_APPROACH)) break;
             if (HAL_GetTick() - state_started_tick >= VISION_REACQUIRE_TIMEOUT_MS)
             {
-                return_to_search_point = 0U;
-                set_state(TASK_CAMERA_SEARCH); /* 持续找不到原类别，才恢复高位搜索。 */
+                set_state(TASK_CAMERA_SEARCH); /* 持续找不到原类别，恢复高位搜索并继续未完成的导航。 */
                 break;
             }
             Motion_Control_Set_RPM(
@@ -1863,7 +2053,7 @@ void Task_State_Machine_Update(void)
             break;
 
         /* 抓取：高位接近 → 相机低头 → 精确接近 → 闭爪 → CHECK_GRAB 复核。
-         * approach_result：>0 已到位，0 继续，-1 持续丢失，-2 过近但没对准。 */
+         * approach_result：>0 已到位，0 继续，-1 持续丢失，-2 过近未对准，-3 摇头超时，-4 长时间无进展。 */
         case TASK_COARSE_APPROACH: /* 按图像坐标纠偏前进，到低头位置就切换相机视角。 */
 
             approach_result = update_visual_approach(
@@ -1874,10 +2064,19 @@ void Task_State_Machine_Update(void)
                 VISION_COARSE_FORWARD_X_LIMIT_PX);
             if (approach_result > 0)
                 set_state(TASK_CAMERA_VERIFY);
+            else if (approach_result == -3)
+            {
+                separate_restart_global = 1U;
+                change_state(TASK_REJECT_TARGET, "VISION_SHAKE_TIMEOUT");
+            }
+            else if (approach_result == -4)
+            {
+                separate_restart_global = 1U;
+                change_state(TASK_REJECT_TARGET, "VISION_NO_PROGRESS");
+            }
             else if (approach_result < 0)
             {
-                return_to_search_point = 0U;
-                change_state(TASK_CAMERA_SEARCH, "TARGET_LOST");
+                change_state(TASK_CAMERA_SEARCH, "TARGET_LOST"); /* 保留找寻点任务；没有可靠目标就继续导航。 */
             }
             break;
 
@@ -1898,6 +2097,16 @@ void Task_State_Machine_Update(void)
                 VISION_FINE_FORWARD_X_LIMIT_PX);
             if (approach_result > 0)
                 set_state(TASK_CLOSE_GRIPPER);
+            else if (approach_result == -3)
+            {
+                separate_restart_global = 1U;
+                change_state(TASK_REJECT_TARGET, "VISION_SHAKE_TIMEOUT");
+            }
+            else if (approach_result == -4)
+            {
+                separate_restart_global = 1U;
+                change_state(TASK_REJECT_TARGET, "VISION_NO_PROGRESS");
+            }
             else if (approach_result == -2)
             {
                 if (fine_realign_attempts < VISION_FINE_REALIGN_MAX_ATTEMPTS)
@@ -1906,12 +2115,15 @@ void Task_State_Machine_Update(void)
                     change_state(TASK_FINE_REALIGN_BACK, "TARGET_TOO_CLOSE");
                 }
                 else
-                    start_recovery(task.state, "REALIGN_RETRY");
+                {
+                    /* 多次过近仍未对准，按聚集物块处理：退开、闭爪撞散、张爪后退。 */
+                    separate_restart_global = 1U;
+                    change_state(TASK_REJECT_TARGET, "CLUSTER_REALIGN");
+                }
             }
             else if (approach_result < 0)
             {
-                return_to_search_point = 0U;
-                change_state(TASK_CAMERA_SEARCH, "TARGET_LOST");
+                change_state(TASK_CAMERA_SEARCH, "TARGET_LOST"); /* 保留找寻点任务；没有可靠目标就继续导航。 */
             }
             break;
 
@@ -2048,11 +2260,11 @@ void Task_State_Machine_Update(void)
                     NAV_DRIVE_MAX_HEADING_ERROR_DEG)
                     start_recovery(task.state, "POINT_HEADING"); /* 偏得多先转正，不后退。 */
                 else
-                    drive_with_heading(NAV_DRIVE_SPEED_COUNTS, nav_target_yaw_deg);
+                    drive_with_heading(push_point_drive_speed(), nav_target_yaw_deg);
             }
             break;
 
-        case TASK_ALIGN_PUSH_POINT: /* 到推点后对正入口，再让视觉选择左区或右区。 */
+        case TASK_ALIGN_PUSH_POINT: /* 到推点或重试时先回正入口，随后必须重新找区。 */
             if (update_turn(nav_target_yaw_deg))
                 set_state(TASK_FIND_ZONE);
             break;
@@ -2073,7 +2285,7 @@ void Task_State_Machine_Update(void)
             {
                 if (zone_loss_cycles < 255U) ++zone_loss_cycles;
                 if (zone_loss_cycles >= VISION_ZONE_MAX_LOST_CYCLES)
-                    start_push_point_retry("ZONE_RETRY");
+                    start_push_point_retry("ZONE_NOT_FOUND");
             }
             break;
 
@@ -2085,7 +2297,7 @@ void Task_State_Machine_Update(void)
                 {
                     if (zone_loss_cycles < 255U) ++zone_loss_cycles;
                     if (zone_loss_cycles >= VISION_ZONE_MAX_LOST_CYCLES)
-                        start_push_point_retry("ZONE_RETRY");
+                        start_push_point_retry("ZONE_LOST");
                     else
                         change_state(TASK_FIND_ZONE, "ZONE_LOST");
                 }
@@ -2096,6 +2308,7 @@ void Task_State_Machine_Update(void)
                 Motion_Control_Stop();
                 break;
             }
+            /* 视觉已经对准时优先推进，不能被同一时刻的限角判断否决。 */
             if (absolute_float(VISION_ZONE_TARGET_X - (float)zone_target.x) <=
                 VISION_ZONE_X_TOLERANCE_PX)
             {
@@ -2103,13 +2316,16 @@ void Task_State_Machine_Update(void)
                 if (push_start_needs_retry() != 0U)
                     start_push_point_retry("PUSH_RETRY");
                 else
-                {
-                    /* 对准后锁住当前朝向，后面保持这个方向直线推进。 */
-                    nav_target_yaw_deg = pose.yaw_deg;
-                    delivery_success = 0U;
-                    ramp_seen = 0U;
-                    set_state(TASK_PUSH_BEFORE_RELEASE);
-                }
+                    start_safe_push(pose.yaw_deg);
+            }
+            else if (absolute_float(Navigation_Angle_Error(
+                         pose.yaw_deg, zone_search_center_deg)) >=
+                     VISION_ZONE_MAX_CORRECTION_DEG)
+            {
+                Debug_Queue_Mission_Zone(zone_target.x, pose.yaw_deg,
+                                        Navigation_Angle_Error(pose.yaw_deg, zone_search_center_deg),
+                                        "ZONE_ANGLE_LIMIT");
+                start_push_point_retry("ZONE_ANGLE_LIMIT");
             }
             else if ((float)zone_target.x < VISION_ZONE_TARGET_X)
                 Motion_Control_Set_RPM(-VISION_ZONE_ALIGN_SPEED_RPM,
@@ -2134,7 +2350,7 @@ void Task_State_Machine_Update(void)
                     segment_distance_mm());
             }
             /* 走够松爪前距离；若启用了坡道检测，还必须已经检测到上坡。 */
-            if (segment_distance_mm() >= SAFE_PUSH_BEFORE_RELEASE_MM &&
+            if (segment_distance_mm() >= safe_push_before_release_mm &&
                 (RAMP_DETECTION_REQUIRED == 0U || ramp_seen != 0U))
             {
                 set_state(TASK_RELEASE_TARGET);
@@ -2148,7 +2364,10 @@ void Task_State_Machine_Update(void)
 
         case TASK_RELEASE_TARGET: /* 进入时已松爪，等张开后再补推。 */
             if (HAL_GetTick() - state_started_tick >= GRIPPER_SERVO_SETTLE_MS)
-                set_state(TASK_PUSH_AFTER_RELEASE);
+            {
+                delivery_success = 1U;
+                set_state(TASK_LIFT_FOR_ESCAPE);
+            }
             break;
 
         case TASK_PUSH_AFTER_RELEASE: /* 补推设定距离后记本轮放置成功，再抬起夹爪机构。 */
@@ -2173,7 +2392,7 @@ void Task_State_Machine_Update(void)
 
         case TASK_ESCAPE_SAFE_ZONE: /* 沿进入时的方向直线后退，退出安全区。 */
 
-            if (update_distance_drive(SAFE_ESCAPE_DISTANCE_MM,
+            if (update_distance_drive(safe_push_before_release_mm + SAFE_PUSH_AFTER_RELEASE_MM,
                                       -NAV_ESCAPE_SPEED_COUNTS,
                                       segment_yaw_deg))
             {
@@ -2191,6 +2410,7 @@ void Task_State_Machine_Update(void)
             }
             task.cargo_count = 0U;
             task.selected_target = TASK_TARGET_NONE;
+            target_switch_used = 0U;
             cargo_zone = CARGO_ZONE_NONE;
             target.valid = 0U;
             target.stable_frames = 0U;
@@ -2215,7 +2435,8 @@ void Task_State_Machine_Update(void)
                 start_recovery(task.state, "BACK_TIMEOUT");
             break;
 
-        case TASK_RECOVERY_TURN: /* 按陀螺仪累计实际转角，转够后恢复任务。 */
+        case TASK_RECOVERY_TURN: /* 先停车释放受力，再按陀螺仪累计实际转角。 */
+            if (HAL_GetTick() - state_started_tick < RECOVERY_STOP_SETTLE_MS) break;
             recovery_turn_remaining_deg -= (float)recovery_direction *
                 Navigation_Angle_Error(pose.yaw_deg, recovery_last_yaw_deg);
             recovery_last_yaw_deg = pose.yaw_deg;
@@ -2266,7 +2487,7 @@ void Task_State_Machine_Update(void)
             task.state == TASK_RECOVERY_BACK || task.state == TASK_FINE_REALIGN_BACK ? segment_yaw_deg :
             task.state == TASK_RECOVERY_TURN ? recovery_turn_yaw_deg : nav_target_yaw_deg,
             observation->x, observation->y, age, usable,
-            observation == &target ? target_jump_pending : 0U);
+            observation == &target ? jump_target.valid : 0U);
     }
     /* 把内部位姿复制到对外的任务数据，供状态查询和坐标输出使用。 */
     task.x_mm = pose.x_mm;

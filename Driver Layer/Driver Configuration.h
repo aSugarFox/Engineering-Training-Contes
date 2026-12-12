@@ -42,8 +42,8 @@
 /* 电机和编码器接线方向。 */
 #define MOTOR_LEFT_POLARITY                (+1) /* 左电机方向修正；逻辑前进乘此符号后设置方向引脚；编译时常量，不会在运行时自动变化。 */
 #define MOTOR_RIGHT_POLARITY               (+1) /* 右电机方向修正，用于适配安装/接线方向；编译时常量，不会在运行时自动变化。 */
-#define ENCODER_LEFT_POLARITY              (-1) /* 左编码器反馈方向修正；车前进时反馈应为正；编译时常量，不会在运行时自动变化。 */
-#define ENCODER_RIGHT_POLARITY             (+1) /* 右编码器反馈方向修正；与电机输出极性分别标定；编译时常量，不会在运行时自动变化。 */
+#define ENCODER_LEFT_POLARITY              (+1) /* 左编码器反馈方向修正；车前进时反馈应为正；编译时常量，不会在运行时自动变化。 */
+#define ENCODER_RIGHT_POLARITY             (-1) /* 右编码器反馈方向修正；与电机输出极性分别标定；编译时常量，不会在运行时自动变化。 */
 
 /* 舵机物理行程和相机标定位置。 */
 //夹爪升降舵机
@@ -66,16 +66,16 @@
 #define GYRO_OFFLINE_TIMEOUT_MS            500U /* 没有有效角度帧超过此时间则离线，毫秒；编译时常量，不会在运行时自动变化。 */
 
 /* 电机、LED和蜂鸣器引脚。 */
-#define MOTOR_LEFT_PWM_CHANNEL             TIM_CHANNEL_4 /* 电机 PWM 所用 TIM1 通道；需与 PCB 输出引脚一致；编译时常量，不会在运行时自动变化。 */
-#define MOTOR_LEFT_DIR1_PORT               GPIOB /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
-#define MOTOR_LEFT_DIR1_PIN                GPIO_PIN_14 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
-#define MOTOR_LEFT_DIR2_PORT               GPIOB /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
-#define MOTOR_LEFT_DIR2_PIN                GPIO_PIN_15 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
-#define MOTOR_RIGHT_PWM_CHANNEL            TIM_CHANNEL_3 /* 电机 PWM 所用 TIM1 通道；需与 PCB 输出引脚一致；编译时常量，不会在运行时自动变化。 */
-#define MOTOR_RIGHT_DIR1_PORT              GPIOC /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
-#define MOTOR_RIGHT_DIR1_PIN               GPIO_PIN_8 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
-#define MOTOR_RIGHT_DIR2_PORT              GPIOC /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
-#define MOTOR_RIGHT_DIR2_PIN               GPIO_PIN_9 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
+#define MOTOR_LEFT_PWM_CHANNEL             TIM_CHANNEL_3 /* 电机 PWM 所用 TIM1 通道；需与 PCB 输出引脚一致；编译时常量，不会在运行时自动变化。 */
+#define MOTOR_LEFT_DIR1_PORT               GPIOC /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
+#define MOTOR_LEFT_DIR1_PIN                GPIO_PIN_8 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
+#define MOTOR_LEFT_DIR2_PORT               GPIOC /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
+#define MOTOR_LEFT_DIR2_PIN                GPIO_PIN_9 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
+#define MOTOR_RIGHT_PWM_CHANNEL            TIM_CHANNEL_4 /* 电机 PWM 所用 TIM1 通道；需与 PCB 输出引脚一致；编译时常量，不会在运行时自动变化。 */
+#define MOTOR_RIGHT_DIR1_PORT              GPIOB /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
+#define MOTOR_RIGHT_DIR1_PIN               GPIO_PIN_14 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
+#define MOTOR_RIGHT_DIR2_PORT              GPIOB /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
+#define MOTOR_RIGHT_DIR2_PIN               GPIO_PIN_15 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */
 
 #define LED_PORT                           GPIOE /* 该信号所在的 GPIO 端口地址，必须与实际接线一致；编译时常量，不会在运行时自动变化。 */
 #define LED_PIN                            GPIO_PIN_2 /* 该信号的 GPIO 引脚位掩码，配合对应 PORT 使用；编译时常量，不会在运行时自动变化。 */

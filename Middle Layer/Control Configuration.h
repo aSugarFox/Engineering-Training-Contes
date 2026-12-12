@@ -21,6 +21,11 @@
 #define WHEEL_PID_PWM_LIMIT                100.0f /* 闭环 PWM 绝对值上限，百分比，不是目标轮速；编译时常量，不会在运行时自动变化。 */
 #define WHEEL_PID_I_LIMIT                  20.0f /* 常规阶段积分贡献上限，单位 PWM 百分点。 */
 #define WHEEL_PID_FEEDFORWARD_PERCENT      35.0f /* 非零目标时叠加的方向前馈，PWM 百分点；并非按目标大小线性缩放；编译时常量，不会在运行时自动变化。 */
+#define WHEEL_START_BOOST_MIN_TARGET_COUNTS 200.0f /* 目标低于此值时禁用启动助力，避免视觉低速对准突然加速。 */
+#define WHEEL_START_BOOST_ENTER_SPEED_COUNTS 20.0f /* 实测速率低于此值并持续一段时间，判定为未起步或堵转。 */
+#define WHEEL_START_BOOST_RELEASE_SPEED_COUNTS 100.0f /* 实测速率达到此值后开始退出启动助力。 */
+#define WHEEL_START_BOOST_PWM_PERCENT      55.0f /* 启动/堵转时立即使用的固定 PWM；取自直接 PWM 实车恢复测试。 */
+#define WHEEL_START_BOOST_RELEASE_TICKS     3U /* 连续 3 个控制周期达到释放速度后恢复 PID 输出。 */
 #define WHEEL_SPEED_LIMIT_COUNTS           1800.0f /* 左右轮目标速度绝对值上限，计数/10 ms；编译时常量，不会在运行时自动变化。 */
 #define WHEEL_PWM_RAMP_STEP_PERCENT        2 /* 速度闭环每 10 ms 允许的 PWM 变化量，百分点；直接 PWM/停车不经过此限制；编译时常量，不会在运行时自动变化。 */
 
@@ -56,22 +61,26 @@
 #define START_4_YAW_DEG                    90.0f /* 指定起点的初始地图航向，单位度；与陀螺仪原始 yaw 分开保存；编译时常量，不会在运行时自动变化。 */
 
 /* 导航闭环。 */
-#define NAV_DRIVE_SPEED_COUNTS             950.0f
-#define NAV_TURN_MIN_SPEED_COUNTS         150.0f
-#define NAV_TURN_MAX_SPEED_COUNTS         400.0f
+#define NAV_DRIVE_SPEED_COUNTS            1050.0f /* 距推点较远时的高速导航速度，计数/10 ms。 */
+#define NAV_DRIVE_MEDIUM_SPEED_COUNTS        750.0f /* 距推点150～400 mm时的减速导航速度。 */
+#define NAV_DRIVE_SLOW_SPEED_COUNTS          450.0f /* 距推点80～150 mm时的低速导航速度。 */
+#define NAV_DRIVE_MEDIUM_DISTANCE_MM         400.0f /* 进入推点中速段的剩余距离。 */
+#define NAV_DRIVE_SLOW_DISTANCE_MM           150.0f /* 进入推点低速段的剩余距离。 */
+#define NAV_TURN_MIN_SPEED_COUNTS         200.0f
+#define NAV_TURN_MAX_SPEED_COUNTS         550.0f
 #define NAV_TURN_KP                        2.5f
 #define NAV_YAW_HOLD_KP                    3.0f /* 直行航向每偏差1度，左右轮各修正的计数/10 ms。 */
 #define NAV_YAW_CORRECTION_LIMIT           150.0f
 #define NAV_DRIVE_MAX_HEADING_ERROR_DEG    45.0f /* 到点导航方向误差超过此角度时先原地转向；编译时常量，不会在运行时自动变化。 */
 #define NAV_TURN_TOLERANCE_DEG             5.0f /* 认为已对正的航向误差范围，正负度数；编译时常量，不会在运行时自动变化。 */
-#define NAV_TURN_SETTLE_MS                 150U /* 停在角度容差内需要保持的时间，毫秒；编译时常量，不会在运行时自动变化。 */
-#define NAV_POINT_TOLERANCE_MM             80.0f /* 进入目标点此半径内即认为到达，毫米；编译时常量，不会在运行时自动变化。 */
+#define NAV_TURN_SETTLE_MS                 100U /* 停在角度容差内需要保持的时间，毫秒；编译时常量，不会在运行时自动变化。 */
+#define NAV_POINT_TOLERANCE_MM             200.0f /* 进入目标点此半径内即认为到达，毫米；编译时常量，不会在运行时自动变化。 */
 
 /* 推点专用转向：前往推点前转向、到点后对正安全区时使用。 */
-#define NAV_PUSH_TURN_MIN_SPEED_COUNTS    120.0f /* 最低转向轮速，计数/10 ms，约12 RPM。 */
-#define NAV_PUSH_TURN_MAX_SPEED_COUNTS    300.0f /* 最高转向轮速，计数/10 ms，约30 RPM。 */
+#define NAV_PUSH_TURN_MIN_SPEED_COUNTS    280.0f /* 最低转向轮速，计数/10 ms，约18 RPM。 */
+#define NAV_PUSH_TURN_MAX_SPEED_COUNTS    550.0f /* 最高转向轮速，计数/10 ms，约45 RPM。 */
 #define NAV_PUSH_TURN_KP                    2.5f /* 角差每增加1度，转向轮速增加的计数/10 ms。 */
-#define NAV_PUSH_TURN_TOLERANCE_DEG         2.0f /* 角差进入正负2度并稳定150 ms后完成。 */
+#define NAV_PUSH_TURN_TOLERANCE_DEG         2.0f /* 角差进入正负2度并稳定100 ms后完成。 */
 
 /* 抓取失败退回/撞散：按 RPM 行驶，并用陀螺仪保持航向。 */
 #define NAV_YAW_HOLD_KP_RPM                0.075f
@@ -81,8 +90,8 @@
 #define VISION_TURN_KP                        0.04f
 #define VISION_TURN_KI                     0.0f /* 视觉横向积分增益；当前控制器积分上限为 0，启用积分需同步设计限幅；编译时常量，不会在运行时自动变化。 */
 #define VISION_TURN_KD                     0.0f /* 视觉横向反馈微分增益，注意视觉更新频率；编译时常量，不会在运行时自动变化。 */
-#define VISION_TURN_OUTPUT_LIMIT_RPM        12.0f /* 视觉左右对准的最大轮速修正，单位RPM。 */
-#define VISION_TURN_MIN_SPEED_RPM           5.0f /* 视觉原地对准的最低轮速，单位RPM。 */
+#define VISION_TURN_OUTPUT_LIMIT_RPM        15.0f /* 视觉左右对准的最大轮速修正，单位RPM。 */
+#define VISION_TURN_MIN_SPEED_RPM           15.0f /* 视觉原地对准的最低轮速，单位RPM。 */
 #define VISION_DISTANCE_KP                    0.10f
 #define VISION_DISTANCE_KI                 0.0f /* 视觉纵向积分增益；当前积分上限为 0；编译时常量，不会在运行时自动变化。 */
 #define VISION_DISTANCE_KD                 0.0f /* 视觉纵向反馈微分增益；编译时常量，不会在运行时自动变化。 */
