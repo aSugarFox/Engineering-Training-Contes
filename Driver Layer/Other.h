@@ -13,6 +13,7 @@
 #include "main.h" /* 引入程序入口：连接应用层的声明和类型；包含头文件本身不会执行函数。 */
 
 void Other_Init(void); /* 配置输入上拉、清空消抖状态并关闭蜂鸣器；这里只声明接口，调用时才执行。 */
+void Other_Set_Start_Ready(uint8_t ready); /* PG3 准备灯：1 点亮，0 熄灭，低电平有效。 */
 void Other_Update(void); /* 按毫秒时间更新拨码与按键消抖状态；这里只声明接口，调用时才执行。 */
 /* 消抖后的开关位：bit0=PF11、bit1=PF13、bit2=PF15、bit3=PG1，1 表示 ON。 */
 uint8_t Other_Get_Switches(void); /* 读取消抖后的四位拨码位掩码；这里只声明接口，调用时才执行。 */

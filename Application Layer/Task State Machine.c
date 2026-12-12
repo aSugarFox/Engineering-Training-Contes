@@ -488,6 +488,7 @@ uint8_t Task_Start_Mission(void) /* 检查视觉、陀螺仪和固定配置后�
         !task.vision_ready || !Gyroscope_Get_Data()->online)
         return 0U; /* 返回 0，表示此检查未满足/动作未完成/未取得数据；由调用者按本接口约定处理。 */
 
+    Other_Set_Start_Ready(0U); /* 已接受发车，退出准备状态。 */
     initialize_pose(); /* 初始化地图位姿并记录俯仰、横滚基准。 */
 #if GRAB_ONLY_TEST_MODE
     return_to_search_point = 0U;
@@ -1859,6 +1860,12 @@ void Task_State_Machine_Update(void)
     update_team_handshake(); /* 处理与视觉板的阵营握手。 */
     update_pose();           /* 用编码器和陀螺仪更新地图 X、Y、朝向。 */
     if (start_requested) (void)Task_Start_Mission(); /* PF5 与串口 @START 共用启动条件。 */
+
+    /* 与 Task_Start_Mission 的放行条件一致：灯亮表示现在按启动键即可发车。 */
+    Other_Set_Start_Ready((uint8_t)(
+        task.state == TASK_WAIT_START && team_selected != 0U &&
+        task.start_position >= 1U && task.start_position <= 4U &&
+        task.vision_ready != 0U && gyro->online != 0U));
 
     /* 先处理故障：姿态或陀螺仪异常先停车等待；堵转进入自动脱困。 */
     if (task.state != TASK_WAIT_START &&

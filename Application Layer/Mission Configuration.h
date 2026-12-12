@@ -78,10 +78,10 @@
 #define NAV_ESCAPE_SPEED_COUNTS            900.0f /* 放下物块后退出安全区的速度，单位编码器计数/10 ms。 */
 
 /* 安全区闭爪推进距离：按阵营和货物分别设置，均为视觉对准后到松爪的行程。 */
-#define SAFE_PUSH_BLUE_MATERIAL_BEFORE_RELEASE_MM 300.0f /* 蓝队绿色普通/黑色核心物资：松爪前推进距离，毫米。 */
-#define SAFE_PUSH_BLUE_INJURED_BEFORE_RELEASE_MM  350.0f /* 蓝队橙色伤员：松爪前推进距离，毫米。 */
-#define SAFE_PUSH_RED_MATERIAL_BEFORE_RELEASE_MM  350.0f /* 红队绿色普通/黑色核心物资：松爪前推进距离，毫米。 */
-#define SAFE_PUSH_RED_INJURED_BEFORE_RELEASE_MM   380.0f /* 红队橙色伤员：松爪前推进距离，毫米。 */
+#define SAFE_PUSH_BLUE_MATERIAL_BEFORE_RELEASE_MM 330.0f /* 蓝队绿色普通/黑色核心物资：松爪前推进距离，毫米。 */
+#define SAFE_PUSH_BLUE_INJURED_BEFORE_RELEASE_MM  360.0f /* 蓝队橙色伤员：松爪前推进距离，毫米。 */
+#define SAFE_PUSH_RED_MATERIAL_BEFORE_RELEASE_MM  370.0f /* 红队绿色普通/黑色核心物资：松爪前推进距离，毫米。 */
+#define SAFE_PUSH_RED_INJURED_BEFORE_RELEASE_MM   400.0f /* 红队橙色伤员：松爪前推进距离，毫米。 */
 #define SAFE_PUSH_AFTER_RELEASE_MM          0.0f /* 松爪后不再继续前推，避免车身深入并卡在安全区。 */
 /* 退出距离跟随本轮选定的推进距离，不再共用固定的 300 毫米。 */
 

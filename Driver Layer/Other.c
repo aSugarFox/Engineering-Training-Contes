@@ -95,10 +95,24 @@ static void update_buttons(uint32_t now) /* 按消抖时间确认按键变化并
     stable_buttons = current; /* 消抖时间已满足，正式接受新的稳定按键组合。 */
 } /* 结束当前代码块，随后继续外层流程或返回调用处。 */
 
+void Other_Set_Start_Ready(uint8_t ready)
+{
+    /* 原理图 LED 接 3V3，PG3 输出低电平时点亮。 */
+    HAL_GPIO_WritePin(GPIOG, GPIO_PIN_3, ready ? GPIO_PIN_RESET : GPIO_PIN_SET);
+}
+
 void Other_Init(void) /* 配置输入上拉、清空消抖状态并关闭蜂鸣器；下面是函数实现。 */
 { /* 开始配置输入上拉、清空消抖状态并关闭蜂鸣器的函数体。 */
     uint8_t i; /* 保存/定义逐项处理数组/字节的循环下标。 */
     GPIO_InitTypeDef gpio = {0}; /* 保存/定义GPIO 初始化参数结构体；初值来自 {0}。 */
+
+    /* 先写高电平，再配置输出，准备灯上电默认熄灭。 */
+    Other_Set_Start_Ready(0U);
+    gpio.Pin = GPIO_PIN_3;
+    gpio.Mode = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOG, &gpio);
 
     gpio.Mode = GPIO_MODE_INPUT; /* 外设工作模式：GPIO 输入/输出/复用，UART 收发或 DMA 正常/循环模式；本行设置为 GPIO_MODE_INPUT。 */
     gpio.Pull = GPIO_PULLUP; /* GPIO 上拉/下拉/无上下拉配置；本行设置为 GPIO_PULLUP。 */
